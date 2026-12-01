@@ -4,7 +4,7 @@ Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
 ## Unreleased
 
-- `scripts/toolchain.env`: the binaryen 121 tarball checksum is filled in (provenance in the file), so `install-binaryen.sh` and the release workflow can run with the pinned binaryen. Not yet exercised end to end. The tags 0.2.1, 0.3.0 and 0.3.1 predate it: at those commits the checksum is empty and the pinned build refuses to run.
+- `scripts/toolchain.env`: the binaryen 121 tarball checksum is filled in (provenance in the file), so `install-binaryen.sh` and the release workflow can run with the pinned binaryen. A consumer ran it end to end: the install accepted the checksum and a pinned build (133,655 bytes) reproduced identical hashes across commits and directories (same machine image; the CI run will be the second witness). The tags 0.2.1, 0.3.0 and 0.3.1 predate it: at those commits the checksum is empty and the pinned build refuses to run.
 
 ## 0.3.1
 
