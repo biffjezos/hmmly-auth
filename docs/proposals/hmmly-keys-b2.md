@@ -2,7 +2,7 @@
 
 **Status:** finalized design for review, with known-answer test vectors. No repository, code or release exists. Nothing is built until the owner approves it. Part B1 (wrapped private keys) is separate and still open (see `hmmly-keys.md`).
 
-Reference implementation for the vectors: [`hmmly-keys-b2-reference.py`](hmmly-keys-b2-reference.py) (Python, standard library only). The vectors below were also reproduced by an independent Rust implementation written from this text, using a different hash library and different arithmetic for the digits; all values agreed. A consumer should implement from this text and compare with the vectors rather than copy the script.
+Reference implementation for the vectors: [`hmmly-keys-b2-reference.py`](hmmly-keys-b2-reference.py) (Python, standard library only). The vectors below were also reproduced by an independent Rust implementation written from this text, using a different hash library and different arithmetic for the digits; all values agreed. The first consumer then implemented sections 3 and 4 from this text alone (without the script) in a separate Python script: F1 to F6, P1 to P3 and A1 all matched, and it found no ambiguous sentence. A consumer should implement from this text and compare with the vectors rather than copy the script.
 
 ## 1. What it is for, and what it is not
 
@@ -27,7 +27,7 @@ Two users of an end-to-end encrypted app each hold a public key that the server 
 All integers are 4-byte big-endian. `lp(x)` means `len(x) as u32` followed by `x`.
 
 1. For each of the two parties build `entry = lp(account_utf8) || lp(key)`. An empty account or an empty key is an error (`EMPTY_ACCOUNT`, `EMPTY_KEY`).
-2. Order the two entries by plain byte comparison of the whole entry (smaller first). Because of the ordering, both users compute the same value whichever of them is "own".
+2. Order the two entries by plain lexicographic byte comparison of the whole entry, `lp(account) || lp(key)` taken as raw bytes (smaller first). Because of the ordering, both users compute the same value whichever of them is "own".
 3. `digest = SHA-256( lp("hmmly-keys/fingerprint/v1") || smaller_entry || larger_entry )`.
 4. `digits`: read `digest` as a big-endian 256-bit number, take it modulo 10^32, write it as exactly 32 decimal digits (leading zeros kept) and split into 8 groups of 4, separated by a single space: `6464 9787 4274 8374 5348 2607 9570 2961`.
 
@@ -89,7 +89,7 @@ What the application still owns: showing the warning, stopping sends to a contac
 
 ## 6. Test vectors (from the reference script)
 
-Inputs: `key_a` = bytes `0..=64` (65 bytes); `key_b` = bytes `100..=164` (65 bytes); `key_b_flipped` = `key_b` with the lowest bit of its first byte flipped; `alice = ("alice-id", key_a)`, `bob = ("bob-id", key_b)`. The unicode party is account `zoë-ü` (UTF-8) with a 65-byte key `04 01 02 … 40`.
+Inputs: `key_a` = bytes `0..=64` (65 bytes); `key_b` = bytes `100..=164` (65 bytes); `key_b_flipped` = `key_b` with the lowest bit of its first byte flipped; `alice = ("alice-id", key_a)`, `bob = ("bob-id", key_b)`. The unicode party is account `zoë-ü` (UTF-8) with a 65-byte key: the byte `0x04` followed by the bytes `0x01` through `0x40`.
 
 | Id | What | Value |
 |---|---|---|
