@@ -6,9 +6,13 @@ someone with that permission copies them:
 
     mkdir -p .github/workflows && cp ci/workflows/*.yml .github/workflows/
 
+The release workflow runs the workflow file as it exists at the tagged commit (as far as I know), so the
+first attested release must be a NEW tag made after these files are on `main`; the existing tags will not be
+attested. Test first with Actions -> release -> "Run workflow" (builds and attests, attaches nothing).
+
 Before the release workflow can succeed:
-1. Fill in `BINARYEN_SHA256` in `scripts/toolchain.env` (see the header of `scripts/install-binaryen.sh`). The
-   install step refuses to run while it is empty, so the release and wasm jobs fail closed until then.
+1. `BINARYEN_SHA256` in `scripts/toolchain.env` must be filled in (done on `main` after v0.3.1). The install step
+   refuses to run while it is empty, so the release and wasm jobs fail closed until then.
 2. Enable GitHub Actions for the repository.
 
 What they do: `ci.yml` runs fmt, clippy, tests, a build with the minimum supported Rust version (1.88),
