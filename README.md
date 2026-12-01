@@ -12,7 +12,7 @@ The library has no database code, no app routes and no user-facing text. Applica
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Public API for consumers: [API.md](API.md)
 - Releases: [CHANGELOG.md](CHANGELOG.md), semver git tags `vX.Y.Z`
-- Proposals (not implemented): [docs/proposals/hmmly-keys.md](docs/proposals/hmmly-keys.md)
+- Proposals (not implemented): [docs/proposals/hmmly-keys.md](docs/proposals/hmmly-keys.md), with the final key-fingerprint design in [docs/proposals/hmmly-keys-b2.md](docs/proposals/hmmly-keys-b2.md)
 
 **Status: pre-release, under development.** The API can still change between 0.x versions (see the changelog), the authentication code has not had an independent review, and no license has been chosen yet.
 

@@ -20,26 +20,9 @@ An end-to-end encrypted app keeps each user's private key on the server, wrapped
 
 ## 2. B2: fingerprints and key-change detection
 
-### API (Rust, also exposed through WASM; storage-agnostic)
+### Final design
 
-```rust
-pub struct KeyRef<'a> { pub account: &'a str, pub public_key: &'a [u8] }   // bytes exactly as the app uses them
-pub fn fingerprint(a: &KeyRef, b: &KeyRef) -> Fingerprint;   // symmetric: both sides compute the same value
-impl Fingerprint { pub fn digits(&self) -> String; /* grouped decimal, for reading aloud or comparing */ }
-
-pub trait KeyPins {                        // implemented by the app (browser storage, a database, ...)
-    fn get(&self, contact: &str) -> Result<Option<Pin>, Error>;
-    fn put(&self, contact: &str, pin: Pin) -> Result<(), Error>;
-}
-pub enum Observation { First, Same, Changed { previous: Pin } }
-pub fn observe(pins: &impl KeyPins, contact: &str, key: &[u8]) -> Result<Observation, Error>;
-pub fn accept_change(..); pub fn mark_verified(..);   // explicit user decisions
-```
-
-### Design
-- `Fingerprint = SHA-256("hmmly-keys/fingerprint/v1" || the two (account, key) pairs, length-prefixed, ordered by byte comparison)`. Domain separation and ordering make it symmetric and unambiguous. Both accounts are bound in, so a fingerprint for one conversation is not valid for another.
-- Displayed length: at least 100 bits (about 31 decimal digits), because an attacker substituting a key can grind candidate keys until the displayed part matches. The exact encoding is fixed during review, with test vectors.
-- `observe` pins the first key it sees (trust on first use). A different key later is reported as `Changed` and is **never accepted automatically**: the app must show a warning and stop sending until the user confirms (`accept_change`) or compares fingerprints (`mark_verified`).
+Finalized in [`hmmly-keys-b2.md`](hmmly-keys-b2.md), with exact encodings, a state machine and known-answer vectors (reproduced by two independent implementations). Two changes from the first sketch: there is no storage trait (the logic is a pure function of strings the application stores), and a pin binds the viewer's and the contact's identifiers as well as the key, so a pin read under the wrong account reads as "changed", never as "same". The fingerprint is 32 decimal digits (about 106 bits) in groups of four.
 
 ### Honest limits
 - Trust on first use: a malicious server can substitute a key at first contact and nothing in the client can tell. Comparing fingerprints out of band is the only defence, and it needs the user to do it.
@@ -86,6 +69,6 @@ About a week including migration tooling, plus review lead time. Known-answer ve
 ## 5. Decisions needed before any code
 1. Approve the scope (B2 first, B1 second) and the separate repository.
 2. B1: Option A or B; whether to offer a recovery key; the Argon2id parameter budget for the slowest supported device; AEAD choice.
-3. Fingerprint display format and length.
+3. Fingerprint display format and length: proposed in `hmmly-keys-b2.md` (32 digits, groups of four); awaiting approval.
 4. Who performs or commissions the independent review, and when.
 5. For B1 migration: the exact current blob and message-envelope specifications, and fixtures made by the old code.
