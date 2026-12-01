@@ -2,9 +2,14 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
-## Unreleased
+## 0.3.2
 
-- `scripts/toolchain.env`: the binaryen 121 tarball checksum is filled in (provenance in the file), so `install-binaryen.sh` and the release workflow can run with the pinned binaryen. A consumer ran it end to end: the install accepted the checksum and a pinned build (133,655 bytes) reproduced identical hashes across commits and directories (same machine image; the CI run will be the second witness). The tags 0.2.1, 0.3.0 and 0.3.1 predate it: at those commits the checksum is empty and the pinned build refuses to run.
+No API or wire-format change. The first release built and attested by CI.
+
+- Release workflow enabled (`.github/workflows/release.yml`): when a release is published it rebuilds the browser client with the pinned tools, attaches the built files with `SHA256SUMS`, `SRI` and `BUILD-INFO`, and publishes a signed build-provenance attestation. A manual test run on commit `a8af2fb` produced files byte-identical to independent builds made in two other environments (the build is reproducible across machines). Earlier tags (up to 0.3.1) have no attached files and no attestation.
+- `scripts/toolchain.env`: the binaryen 121 tarball checksum is filled in (provenance in the file). A consumer exercised `install-binaryen.sh` and a pinned build end to end. At the earlier tags the checksum is empty and the pinned build refuses to run.
+- `BUILD-INFO` records the tag being built in CI (it said `none` on a detached checkout).
+- `ci/workflows/release.yml` gained a manual test-run trigger (builds and attests, attaches nothing).
 
 ## 0.3.1
 

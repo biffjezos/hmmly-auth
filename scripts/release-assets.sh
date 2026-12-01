@@ -43,7 +43,8 @@ cd - >/dev/null
 
 {
   echo "commit: $(git rev-parse HEAD)"
-  echo "tag: $(git describe --tags --exact-match 2>/dev/null || echo none)"
+  # In CI the tag is the ref being built (a detached checkout may not carry the tag locally).
+  if [ "${GITHUB_REF_TYPE:-}" = tag ]; then echo "tag: $GITHUB_REF_NAME"; else echo "tag: $(git describe --tags --exact-match 2>/dev/null || echo none)"; fi
   echo "cargo-lock-sha256: $(sha256sum Cargo.lock | cut -d' ' -f1)"
   echo "rust-toolchain: $(grep -E '^channel' rust-toolchain.toml | cut -d'"' -f2)"
   echo "rustc: $(rustc -vV | grep -E '^(release|commit-hash)' | tr '\n' ' ')"
