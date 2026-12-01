@@ -36,4 +36,4 @@ See `ARCHITECTURE.md` for the design and the stable error codes.
 ## Working rules
 - `cargo fmt`, `cargo clippy`, `cargo test --workspace` must pass before every commit.
 - Every session and attempt store implementation must pass `hmmly_auth_opaque::conformance`.
-- The wasm crate must keep building for `wasm32-unknown-unknown` (`cargo build -p hmmly-auth-wasm --target wasm32-unknown-unknown --release`).
+- The wasm crate must keep building via `scripts/build-wasm.sh`. Watch its size (about 130 KB at 0.1.1); a dependency or feature that grows it needs a reason.

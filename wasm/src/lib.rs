@@ -18,9 +18,10 @@ fn run<T>(step: impl FnOnce(&mut Client) -> Result<T, ClientError>) -> Result<T,
     CLIENT.with(|client| step(&mut client.borrow_mut())).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Call once after loading the module to get readable panic messages.
+/// Call once after loading the module. Installs the panic hook when built with the `panic-hook` feature; otherwise does nothing.
 #[wasm_bindgen]
 pub fn init() {
+    #[cfg(feature = "panic-hook")]
     console_error_panic_hook::set_once();
 }
 

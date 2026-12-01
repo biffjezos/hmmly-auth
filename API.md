@@ -78,8 +78,9 @@ Stores you implement (native `async fn`, no `dyn`):
 
 ## Browser (`hmmly-auth-wasm`)
 
-Build: `cargo build -p hmmly-auth-wasm --target wasm32-unknown-unknown --release`, then `wasm-bindgen`/`wasm-pack` as usual. Exports:
-`init()`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`.
+Build with `scripts/build-wasm.sh [out-dir]` (needs `wasm-bindgen` CLI matching `Cargo.lock`, and `wasm-opt` from binaryen; it checks the version and says what to install). It runs cargo (release), `wasm-bindgen` with the name section removed, then `wasm-opt -Oz`. Options: `WASM_TARGET` (`web` default), `WASM_FEATURES=panic-hook` (readable panic messages, about 2 KB larger), `MAX_WASM_BYTES` (fail above a budget). Skipping the script and running a plain `wasm-bindgen` leaves the name section in and more than doubles the size (0.1.0: 310,966 bytes; 0.1.1 via the script: 129,896).
+
+Exports: `init()`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
 
 ## Error codes
 

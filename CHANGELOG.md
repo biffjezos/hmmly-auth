@@ -2,6 +2,15 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.1.1
+
+No API or wire-format change.
+
+- Browser client size: 129,896 bytes with the new script, against 310,966 bytes for 0.1.0 built with a plain `wasm-bindgen` run. New `scripts/build-wasm.sh` builds it the recommended way: `wasm-bindgen --remove-name-section --remove-producers-section`, then `wasm-opt -Oz`. Removing the name section is most of the saving.
+- Release profile: `panic = "abort"`, `codegen-units = 1`.
+- `console_error_panic_hook` is now the optional `panic-hook` feature of `hmmly-auth-wasm`. `init()` is still exported and does nothing without it.
+- Interop tests: records and messages cross between the previous browser client / server code and the library in both directions, and a record frozen from the old code must keep logging in.
+
 ## 0.1.0
 
 First release.

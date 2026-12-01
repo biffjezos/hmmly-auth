@@ -9,7 +9,7 @@ hmmly-auth does identity mechanics and nothing else. Everything application-spec
 | `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Keys` (`UserKeys`, `ServiceKeys`), `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate` | serde, jsonwebtoken |
 | `hmmly-auth-opaque` | `DefaultCs`, wire (base64) helpers, `client::Client`; with `server`: `Identifier`, `HmacPepper`, `OpaqueServer`, store traits, in-memory stores; with `conformance`: store checks | opaque-ke, sha2, base64; `server` adds core, hmac, hex |
 | `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `Rejection` | core, axum |
-| `hmmly-auth-wasm` | `wasm-bindgen` wrapper around `client::Client` | opaque without `server` |
+| `hmmly-auth-wasm` | `wasm-bindgen` wrapper around `client::Client`; optional `panic-hook` feature | opaque without `server` |
 
 No crate depends on a database or on tokio at runtime, and none reads the environment. The browser build pulls in only the cipher suite and the client.
 
