@@ -2,6 +2,21 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.3.0
+
+Password policy (client side). Breaking for the browser client by one added call.
+
+Added
+- `PasswordPolicy::new(min, max)` (min 8..=128, optional max up to 1024), `PolicyViolation` with stable codes, `Client::set_password_policy`, `Client::check_new_password`. Length is counted in Unicode scalar values as typed; no trimming, no normalization.
+- Browser exports `set_password_policy(min, max?)` and `set_password_denylist(callback | null)` (an optional in-browser callback; no network breach check by design).
+- `scripts/test-wasm.sh` and `wasm/tests/smoke.cjs`: runs the compiled client under Node (policy errors, denylist, the second-step check, the existing exports).
+
+Breaking
+- Registration (and so a password change) refuses until a policy was set: `register_start` / `register_finish` throw `NO_PASSWORD_POLICY` in the browser, `ClientError::NoPolicy` in Rust. Add one `set_password_policy(...)` call at startup. Login is unaffected.
+- The new password is checked at both `register_start` and `register_finish`. A violation throws `PASSWORD_TOO_SHORT`, `PASSWORD_TOO_LONG`, `PASSWORD_NOT_TEXT` or `PASSWORD_DENIED`.
+- `ClientError` is `#[non_exhaustive]` and has new variants (`NoPolicy`, `Policy`).
+- Browser client size: 133,787 bytes (trial build with binaryen 108), 4 KB more than 0.2.1.
+
 ## 0.2.1
 
 No API or wire-format change.

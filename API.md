@@ -128,7 +128,20 @@ Stores you implement (native `async fn`, no `dyn`):
 
 Build with `scripts/build-wasm.sh [out-dir]` (needs `wasm-bindgen` CLI matching `Cargo.lock`, and `wasm-opt` from binaryen; it checks the version and says what to install). It runs cargo (release), `wasm-bindgen` with the name section removed, then `wasm-opt -Oz`. Options: `WASM_TARGET` (`web` default), `WASM_FEATURES=panic-hook` (readable panic messages, about 2 KB larger), `MAX_WASM_BYTES` (fail above a budget). Skipping the script and running a plain `wasm-bindgen` leaves the name section in and more than doubles the size (0.1.0: 310,966 bytes; 0.1.1 via the script: 129,896).
 
-Exports: `init()`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
+Exports: `init()`, `set_password_policy(min, max?)`, `set_password_denylist(callback | null)`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
+
+### Password policy (client side)
+
+```js
+set_password_policy(8, null);                       // min 8..=128, optional max (min..=1024); call once at startup
+set_password_denylist((pw) => commonPasswords.has(pw));   // optional; return true to refuse; a throwing callback refuses too
+```
+- `register_start` and `register_finish` (which a password change also uses) refuse until a policy was set, and check the new password at BOTH steps, so a weak password cannot be swapped in at the second one. Login needs no policy.
+- Errors are thrown as these exact strings: `NO_PASSWORD_POLICY`, `PASSWORD_TOO_SHORT`, `PASSWORD_TOO_LONG`, `PASSWORD_NOT_TEXT`, `PASSWORD_DENIED`, `INVALID_PASSWORD_POLICY: ...` (bounds out of range). Map them to your own messages.
+- Length is counted in Unicode scalar values of the password exactly as typed: no trimming and no normalization (normalizing would change the derived keys and lock out users who typed the other form; decide that in your app before calling). An emoji counts once; "e" plus a combining accent counts twice.
+- The denylist runs in the browser; the library makes no network request. Breach-lookup services are deliberately not built in (they would send a hash prefix to a third party).
+- **Client-side only.** Passwords never reach the server, so only the client can enforce this; a modified client can skip it. It protects an honest app from forgetting its own rule. What protects weak passwords regardless is Argon2 key stretching and rate limiting.
+- Rust: `PasswordPolicy::new(min, max)` validates the same bounds (a server can parse its configuration with it) and `Client::set_password_policy`; `Client::register_start` / `register_finish` return `ClientError::NoPolicy` or `ClientError::Policy(PolicyViolation)`.
 
 ## Building and verifying the browser client
 

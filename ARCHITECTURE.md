@@ -96,7 +96,7 @@ change_password_finish(&self, account: &str, state_token: &str, finalization: &s
 - `Lockouts { login: Option<Lockout>, password_change: Option<Lockout> }` with `Lockout { max_failures, window }`. Default: login off, password change 5 failures / 15 min. Login lockout is opt-in because it can be abused to lock out a victim; it is keyed by identifier, so it leaks nothing about which accounts exist.
 - `ServerSetup` bytes are passed in by the application (`OpaqueServer::new`); `new_setup()` generates fresh ones. Never a global.
 - Unparseable messages do not count as failed proofs for lockout (they are not password guesses), but they do consume the one-time state.
-- The client side is `client::Client` (one registration and one login in flight); the WASM crate and the tests use it. Messages that do not parse are `ClientError::Protocol`; a failed login proof is `ClientError::WrongPassword`.
+- The client side is `client::Client` (one registration and one login in flight); the WASM crate and the tests use it. Registration needs a `PasswordPolicy` (minimum length in Unicode scalar values as typed, optional maximum; client-side only, never normalized) and checks the new password at both steps. The browser build adds an optional denylist callback; no network lookups. Messages that do not parse are `ClientError::Protocol`; a failed login proof is `ClientError::WrongPassword`.
 - `MemorySessions` and `MemoryAttempts` are correct for one process. `MemorySessions` caps its size so unauthenticated starts cannot exhaust memory.
 - `hmmly_auth_opaque::conformance::{sessions, attempts}` (feature `conformance`) are the checks every store implementation must pass.
 

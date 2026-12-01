@@ -5,8 +5,16 @@ use std::{sync::Mutex, time::Duration};
 use hmmly_auth_core::Error;
 use hmmly_auth_opaque::{
     AttemptStore, Credential, CredentialStore, HmacPepper, Identifier, IdentifierDeriver, Lockout, Lockouts,
-    MemoryAttempts, MemorySessions, OpaqueServer, client::Client, conformance, new_setup, wire,
+    MemoryAttempts, MemorySessions, OpaqueServer, PolicyViolation, client::Client, client::ClientError, conformance,
+    new_setup, wire,
 };
+
+/// A client with the policy registration requires (minimum 8 characters).
+fn new_client() -> Client {
+    let mut client = Client::new();
+    client.set_password_policy(hmmly_auth_opaque::PasswordPolicy::new(8, None).unwrap());
+    client
+}
 
 #[derive(Default)]
 struct Credentials(Mutex<Vec<Credential>>);
@@ -40,7 +48,7 @@ fn pepper() -> HmacPepper {
 
 fn register(server: &Server<'_>, creds: &Credentials, account: &str, input: &str, password: &[u8]) -> Identifier {
     let id = pepper().derive(input);
-    let mut client = Client::new();
+    let mut client = new_client();
     let request = client.register_start(password).unwrap();
     let response = server.register_start(&id, &request).unwrap();
     let upload = client.register_finish(password, &response).unwrap();
@@ -56,7 +64,7 @@ fn tamper(message: &str) -> String {
 }
 
 async fn login(server: &Server<'_>, id: &Identifier, password: &[u8]) -> Result<(String, String), Error> {
-    let mut client = Client::new();
+    let mut client = new_client();
     let challenge = server.login_start(id, &client.login_start(password).unwrap()).await?;
     let proof = client.login_finish(password, &challenge.response).map_err(|_| Error::InvalidCredentials)?;
     let account = server.login_finish(&challenge.state_token, &proof.finalization).await?;
@@ -88,10 +96,10 @@ async fn wrong_password_and_unknown_identifier_fail_the_same_way() {
 async fn a_tampered_proof_is_rejected_by_the_server() {
     let creds = Credentials::default();
     let server = server(&creds, Lockouts::default());
-    let id = register(&server, &creds, "acct1", "input-1", b"pw");
-    let mut client = Client::new();
-    let challenge = server.login_start(&id, &client.login_start(b"pw").unwrap()).await.unwrap();
-    let proof = client.login_finish(b"pw", &challenge.response).unwrap();
+    let id = register(&server, &creds, "acct1", "input-1", b"password-one");
+    let mut client = new_client();
+    let challenge = server.login_start(&id, &client.login_start(b"password-one").unwrap()).await.unwrap();
+    let proof = client.login_finish(b"password-one", &challenge.response).unwrap();
     let result = server.login_finish(&challenge.state_token, &tamper(&proof.finalization)).await;
     assert_eq!(result, Err(Error::InvalidCredentials));
 }
@@ -100,21 +108,21 @@ async fn a_tampered_proof_is_rejected_by_the_server() {
 async fn state_is_one_time_and_flows_are_separate() {
     let creds = Credentials::default();
     let server = server(&creds, Lockouts::default());
-    let id = register(&server, &creds, "acct1", "input-1", b"pw");
-    let mut client = Client::new();
-    let challenge = server.login_start(&id, &client.login_start(b"pw").unwrap()).await.unwrap();
-    let proof = client.login_finish(b"pw", &challenge.response).unwrap();
+    let id = register(&server, &creds, "acct1", "input-1", b"password-one");
+    let mut client = new_client();
+    let challenge = server.login_start(&id, &client.login_start(b"password-one").unwrap()).await.unwrap();
+    let proof = client.login_finish(b"password-one", &challenge.response).unwrap();
     assert_eq!(server.login_finish(&challenge.state_token, &proof.finalization).await.unwrap(), "acct1");
     assert_eq!(server.login_finish(&challenge.state_token, &proof.finalization).await, Err(Error::LoginSessionExpired));
     assert_eq!(server.login_finish("unknown-token", &proof.finalization).await, Err(Error::LoginSessionExpired));
 
     // A login token cannot finish a password change, and the reverse.
-    let mut a = Client::new();
-    let login_challenge = server.login_start(&id, &a.login_start(b"pw").unwrap()).await.unwrap();
-    let proof = a.login_finish(b"pw", &login_challenge.response).unwrap();
-    let mut fresh = Client::new();
-    let response = server.register_start(&id, &fresh.register_start(b"new").unwrap()).unwrap();
-    let upload = fresh.register_finish(b"new", &response).unwrap();
+    let mut a = new_client();
+    let login_challenge = server.login_start(&id, &a.login_start(b"password-one").unwrap()).await.unwrap();
+    let proof = a.login_finish(b"password-one", &login_challenge.response).unwrap();
+    let mut fresh = new_client();
+    let response = server.register_start(&id, &fresh.register_start(b"new-password").unwrap()).unwrap();
+    let upload = fresh.register_finish(b"new-password", &response).unwrap();
     let swapped =
         server.change_password_finish("acct1", &login_challenge.state_token, &proof.finalization, &upload).await;
     assert_eq!(swapped, Err(Error::LoginSessionExpired));
@@ -127,7 +135,7 @@ async fn change_password(
     new: &[u8],
     tamper_proof: bool,
 ) -> Result<Vec<u8>, Error> {
-    let mut client = Client::new();
+    let mut client = new_client();
     let credential_request = client.login_start(current).unwrap();
     let registration_request = client.register_start(new).unwrap();
     let challenge = server.change_password_start(account, &credential_request, &registration_request).await?;
@@ -142,30 +150,37 @@ async fn change_password(
 async fn password_change_replaces_the_record_only_after_a_valid_proof() {
     let creds = Credentials::default();
     let server = server(&creds, Lockouts::default());
-    let id = register(&server, &creds, "acct1", "input-1", b"old");
+    let id = register(&server, &creds, "acct1", "input-1", b"old-password");
 
-    assert_eq!(change_password(&server, "acct1", b"old", b"new", true).await, Err(Error::InvalidCurrentPassword));
-    assert!(login(&server, &id, b"old").await.is_ok(), "a failed change leaves the old password working");
+    assert_eq!(
+        change_password(&server, "acct1", b"old-password", b"new-password", true).await,
+        Err(Error::InvalidCurrentPassword)
+    );
+    assert!(login(&server, &id, b"old-password").await.is_ok(), "a failed change leaves the old password working");
 
-    let record = change_password(&server, "acct1", b"old", b"new", false).await.unwrap();
+    let record = change_password(&server, "acct1", b"old-password", b"new-password", false).await.unwrap();
     creds.set("acct1", &id, record);
-    assert!(login(&server, &id, b"new").await.is_ok());
-    assert_eq!(login(&server, &id, b"old").await, Err(Error::InvalidCredentials));
+    assert!(login(&server, &id, b"new-password").await.is_ok());
+    assert_eq!(login(&server, &id, b"old-password").await, Err(Error::InvalidCredentials));
 }
 
 #[tokio::test]
 async fn password_change_state_is_bound_to_the_account() {
     let creds = Credentials::default();
     let server = server(&creds, Lockouts::default());
-    register(&server, &creds, "acct1", "input-1", b"pw1");
-    register(&server, &creds, "acct2", "input-2", b"pw2");
-    let mut client = Client::new();
+    register(&server, &creds, "acct1", "input-1", b"password-1111");
+    register(&server, &creds, "acct2", "input-2", b"password-2222");
+    let mut client = new_client();
     let challenge = server
-        .change_password_start("acct1", &client.login_start(b"pw1").unwrap(), &client.register_start(b"x").unwrap())
+        .change_password_start(
+            "acct1",
+            &client.login_start(b"password-1111").unwrap(),
+            &client.register_start(b"x-password").unwrap(),
+        )
         .await
         .unwrap();
-    let proof = client.login_finish(b"pw1", &challenge.credential_response).unwrap();
-    let upload = client.register_finish(b"x", &challenge.registration_response).unwrap();
+    let proof = client.login_finish(b"password-1111", &challenge.credential_response).unwrap();
+    let upload = client.register_finish(b"x-password", &challenge.registration_response).unwrap();
     let result = server.change_password_finish("acct2", &challenge.state_token, &proof.finalization, &upload).await;
     assert_eq!(result, Err(Error::LoginSessionExpired));
 }
@@ -174,15 +189,24 @@ async fn password_change_state_is_bound_to_the_account() {
 async fn password_change_locks_out_after_repeated_bad_proofs_and_success_resets() {
     let creds = Credentials::default();
     let server = server(&creds, Lockouts::default());
-    register(&server, &creds, "acct1", "input-1", b"old");
+    register(&server, &creds, "acct1", "input-1", b"old-password");
     for _ in 0..4 {
-        assert_eq!(change_password(&server, "acct1", b"old", b"new", true).await, Err(Error::InvalidCurrentPassword));
+        assert_eq!(
+            change_password(&server, "acct1", b"old-password", b"new-password", true).await,
+            Err(Error::InvalidCurrentPassword)
+        );
     }
-    assert!(change_password(&server, "acct1", b"old", b"new", false).await.is_ok(), "success clears the count");
+    assert!(
+        change_password(&server, "acct1", b"old-password", b"new-password", false).await.is_ok(),
+        "success clears the count"
+    );
     for _ in 0..5 {
-        assert_eq!(change_password(&server, "acct1", b"old", b"new", true).await, Err(Error::InvalidCurrentPassword));
+        assert_eq!(
+            change_password(&server, "acct1", b"old-password", b"new-password", true).await,
+            Err(Error::InvalidCurrentPassword)
+        );
     }
-    assert_eq!(change_password(&server, "acct1", b"old", b"new", false).await, Err(Error::LockedOut));
+    assert_eq!(change_password(&server, "acct1", b"old-password", b"new-password", false).await, Err(Error::LockedOut));
 }
 
 #[tokio::test]
@@ -191,22 +215,22 @@ async fn login_lockout_is_opt_in_and_does_not_reveal_which_identifiers_exist() {
     let lockouts =
         Lockouts { login: Some(Lockout { max_failures: 2, window: Duration::from_secs(60) }), ..Lockouts::default() };
     let server = server(&creds, lockouts);
-    let id = register(&server, &creds, "acct1", "input-1", b"pw");
+    let id = register(&server, &creds, "acct1", "input-1", b"password-one");
     let unknown = pepper().derive("nobody");
 
     for target in [&id, &unknown] {
         for _ in 0..2 {
-            let mut client = Client::new();
-            let challenge = server.login_start(target, &client.login_start(b"pw").unwrap()).await.unwrap();
+            let mut client = new_client();
+            let challenge = server.login_start(target, &client.login_start(b"password-one").unwrap()).await.unwrap();
             let bogus = wire::encode([7u8; 64]); // well-formed (a MAC-sized value) but not a valid proof
             assert!(server.login_finish(&challenge.state_token, &bogus).await.is_err());
         }
-        let blocked = server.login_start(target, &Client::new().login_start(b"pw").unwrap()).await;
+        let blocked = server.login_start(target, &new_client().login_start(b"password-one").unwrap()).await;
         assert!(matches!(blocked, Err(Error::LockedOut)), "existing and unknown identifiers lock alike");
     }
     // Other identifiers are unaffected.
     let other = pepper().derive("someone-else");
-    assert!(server.login_start(&other, &Client::new().login_start(b"pw").unwrap()).await.is_ok());
+    assert!(server.login_start(&other, &new_client().login_start(b"password-one").unwrap()).await.is_ok());
 
     let default_policy = Lockouts::default();
     assert!(default_policy.login.is_none() && default_policy.password_change.is_some());
@@ -258,4 +282,26 @@ async fn memory_sessions_refuse_to_grow_without_bound() {
     store.put("b", vec![1], Duration::from_secs(60)).await.unwrap();
     assert!(store.put("c", vec![1], Duration::from_secs(60)).await.is_err());
     assert!(AttemptStore::count(&MemoryAttempts::default(), "x").await.is_ok());
+}
+
+#[tokio::test]
+async fn registration_needs_a_policy_and_checks_the_password_at_both_steps() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+    let id = pepper().derive("policy-input");
+
+    // Without a policy registration refuses to start, but login does not need one.
+    let mut bare = Client::new();
+    assert_eq!(bare.register_start(b"long-enough-password"), Err(ClientError::NoPolicy));
+    assert!(bare.login_start(b"anything").is_ok());
+
+    let mut client = new_client();
+    assert_eq!(client.register_start(b"short"), Err(ClientError::Policy(PolicyViolation::TooShort)));
+    let request = client.register_start(b"long-enough-password").unwrap();
+    let response = server.register_start(&id, &request).unwrap();
+
+    // The password is passed in again at the second step; swapping in a weak one there is refused too,
+    // and the registration can still be finished with the right password afterwards.
+    assert_eq!(client.register_finish(b"weak", &response), Err(ClientError::Policy(PolicyViolation::TooShort)));
+    assert!(client.register_finish(b"long-enough-password", &response).is_ok());
 }

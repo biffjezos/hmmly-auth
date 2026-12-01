@@ -2,8 +2,10 @@
 //! and (with the default `server` feature) identifiers, stores and the server flows.
 
 pub mod client;
+pub mod policy;
 mod suite;
 
+pub use policy::{PasswordPolicy, PolicyViolation};
 pub use suite::{DefaultCs, wire};
 
 #[cfg(feature = "conformance")]

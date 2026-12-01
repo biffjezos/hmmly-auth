@@ -8,11 +8,16 @@ use opaque_ke::{
     CredentialResponse, RegistrationResponse, rand::rngs::OsRng,
 };
 
-use crate::{DefaultCs, wire};
+use crate::{DefaultCs, PasswordPolicy, PolicyViolation, wire};
 
 /// Why a client step failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ClientError {
+    /// Registration was attempted before a [`PasswordPolicy`] was set.
+    NoPolicy,
+    /// The new password breaks the policy.
+    Policy(PolicyViolation),
     /// `*_finish` was called without the matching `*_start`.
     NoRegistration,
     /// `login_finish` was called without `login_start`.
@@ -26,6 +31,8 @@ pub enum ClientError {
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoPolicy => f.write_str("NO_PASSWORD_POLICY"),
+            Self::Policy(violation) => f.write_str(violation.code()),
             Self::NoRegistration => f.write_str("no registration in progress — call register_start first"),
             Self::NoLogin => f.write_str("no login in progress — call login_start first"),
             Self::WrongPassword => f.write_str("Incorrect password."),
@@ -49,9 +56,11 @@ pub struct LoginProof {
     pub export_key: String,
 }
 
-/// In-progress client state. Holds at most one registration and one login.
+/// In-progress client state. Holds at most one registration and one login, and the password policy
+/// that registration (which includes a password change) must satisfy.
 #[derive(Default)]
 pub struct Client {
+    policy: Option<PasswordPolicy>,
     registration: Option<ClientRegistration<DefaultCs>>,
     login: Option<ClientLogin<DefaultCs>>,
 }
@@ -63,15 +72,29 @@ impl Client {
         Self::default()
     }
 
-    /// Start registration; returns the base64 request for the server.
+    /// Set the rule every new password must satisfy. Registration refuses to start until this was called,
+    /// so a consumer cannot forget the rule.
+    pub fn set_password_policy(&mut self, policy: PasswordPolicy) {
+        self.policy = Some(policy);
+    }
+
+    /// Check a new password against the policy without starting anything.
+    pub fn check_new_password(&self, password: &[u8]) -> Result<(), ClientError> {
+        self.policy.ok_or(ClientError::NoPolicy)?.check(password).map_err(ClientError::Policy)
+    }
+
+    /// Start registration; returns the base64 request for the server. Needs a policy, and a password that meets it.
     pub fn register_start(&mut self, password: &[u8]) -> Result<String, ClientError> {
+        self.check_new_password(password)?;
         let started = ClientRegistration::<DefaultCs>::start(&mut OsRng, password).map_err(protocol)?;
         self.registration = Some(started.state);
         Ok(wire::encode(started.message.serialize()))
     }
 
     /// Finish registration with the server's base64 response; returns the base64 upload to store.
+    /// The password is checked again: it is passed in again here, so it could differ from the one checked at the start.
     pub fn register_finish(&mut self, password: &[u8], response: &str) -> Result<String, ClientError> {
+        self.check_new_password(password)?;
         let response = RegistrationResponse::<DefaultCs>::deserialize(&wire::decode(response).map_err(protocol)?)
             .map_err(protocol)?;
         let state = self.registration.take().ok_or(ClientError::NoRegistration)?;

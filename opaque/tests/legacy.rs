@@ -98,6 +98,13 @@ mod old {
     }
 }
 
+/// A client with the policy registration requires (minimum 8 characters).
+fn new_client() -> Client {
+    let mut client = Client::new();
+    client.set_password_policy(hmmly_auth_opaque::PasswordPolicy::new(8, None).unwrap());
+    client
+}
+
 #[derive(Default)]
 struct One(Mutex<Option<Credential>>);
 impl CredentialStore for &One {
@@ -126,9 +133,9 @@ async fn old_client_and_old_records_work_with_the_library_server() {
 
     // Register: old client, library server.
     let mut client = old::ClientSide::new();
-    let request = wire::encode(client.register_start(b"pw"));
+    let request = wire::encode(client.register_start(b"password-one"));
     let response = wire::decode(&server.register_start(&id, &request).unwrap()).unwrap();
-    let upload = wire::encode(client.register_finish(b"pw", &response));
+    let upload = wire::encode(client.register_finish(b"password-one", &response));
     *store.0.lock().unwrap() = Some(Credential {
         account: "acct".into(),
         identifier: id.clone(),
@@ -137,8 +144,8 @@ async fn old_client_and_old_records_work_with_the_library_server() {
 
     // Login: old client, library server.
     let mut client = old::ClientSide::new();
-    let challenge = server.login_start(&id, &wire::encode(client.login_start(b"pw"))).await.unwrap();
-    let (finalization, _) = client.login_finish(b"pw", &wire::decode(&challenge.response).unwrap()).unwrap();
+    let challenge = server.login_start(&id, &wire::encode(client.login_start(b"password-one"))).await.unwrap();
+    let (finalization, _) = client.login_finish(b"password-one", &wire::decode(&challenge.response).unwrap()).unwrap();
     assert_eq!(server.login_finish(&challenge.state_token, &wire::encode(finalization)).await.unwrap(), "acct");
 }
 
@@ -148,17 +155,17 @@ async fn library_client_and_records_work_with_the_old_server() {
     let id = pepper().derive("legacy-input");
 
     // Register: library client, old server.
-    let mut client = Client::new();
-    let request = wire::decode(&client.register_start(b"pw").unwrap()).unwrap();
+    let mut client = new_client();
+    let request = wire::decode(&client.register_start(b"password-one").unwrap()).unwrap();
     let response = wire::encode(old::register_start(&setup, &request, id.as_bytes()));
-    let upload = wire::decode(&client.register_finish(b"pw", &response).unwrap()).unwrap();
+    let upload = wire::decode(&client.register_finish(b"password-one", &response).unwrap()).unwrap();
     let record = old::register_finish(&upload);
 
     // Login: library client, old server.
-    let mut client = Client::new();
-    let request = wire::decode(&client.login_start(b"pw").unwrap()).unwrap();
+    let mut client = new_client();
+    let request = wire::decode(&client.login_start(b"password-one").unwrap()).unwrap();
     let (response, state) = old::login_start(&setup, &record, &request, id.as_bytes());
-    let proof = client.login_finish(b"pw", &wire::encode(response)).unwrap();
+    let proof = client.login_finish(b"password-one", &wire::encode(response)).unwrap();
     assert!(old::login_finish(state, &wire::decode(&proof.finalization).unwrap()));
 }
 
@@ -180,12 +187,12 @@ async fn a_record_frozen_from_the_old_code_still_logs_in() {
         record: wire::decode(FIXTURE_RECORD.trim()).unwrap(),
     });
 
-    let mut client = Client::new();
+    let mut client = new_client();
     let challenge = server.login_start(&id, &client.login_start(FIXTURE_PASSWORD).unwrap()).await.unwrap();
     let proof = client.login_finish(FIXTURE_PASSWORD, &challenge.response).unwrap();
     assert_eq!(server.login_finish(&challenge.state_token, &proof.finalization).await.unwrap(), "fixture");
 
-    let mut client = Client::new();
+    let mut client = new_client();
     let challenge = server.login_start(&id, &client.login_start(b"wrong").unwrap()).await.unwrap();
     assert!(client.login_finish(b"wrong", &challenge.response).is_err());
 }
