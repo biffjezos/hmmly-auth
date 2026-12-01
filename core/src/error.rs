@@ -1,0 +1,101 @@
+//! The single error type shared by every hmmly-auth crate.
+
+use std::fmt;
+
+/// Every failure the library can report. Carries a stable [`code`](Error::code) and an HTTP
+/// [`status`](Error::status), never user-facing text; applications map codes to messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// No bearer token was presented.
+    NoToken,
+    /// Bad signature, expired or malformed token.
+    TokenInvalid,
+    /// The token version no longer matches, or the account is gone.
+    TokenRevoked,
+    /// No service token was presented.
+    NoServiceToken,
+    /// The service token is invalid or expired.
+    ServiceTokenInvalid,
+    /// A valid token whose role is not `service`.
+    NotServiceToken,
+    /// A policy refused the caller; carries the policy's own stable code.
+    Denied(&'static str),
+    /// A base64 or OPAQUE message did not parse; carries the field name.
+    Malformed(&'static str),
+    /// Unknown, used or expired OPAQUE state token.
+    LoginSessionExpired,
+    /// The login proof failed.
+    InvalidCredentials,
+    /// The proof of the current password failed during a password change.
+    InvalidCurrentPassword,
+    /// The account has no OPAQUE record.
+    NoCredential,
+    /// Too many failed attempts.
+    LockedOut,
+    /// Store or crypto failure. The detail is for the application's logs and is never sent to clients.
+    Internal(String),
+}
+
+impl Error {
+    /// Wrap a store or crypto failure.
+    pub fn internal(cause: impl fmt::Display) -> Self {
+        Self::Internal(cause.to_string())
+    }
+
+    /// The stable machine-readable code.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoToken => "NO_TOKEN",
+            Self::TokenInvalid => "TOKEN_INVALID",
+            Self::TokenRevoked => "TOKEN_REVOKED",
+            Self::NoServiceToken => "NO_SERVICE_TOKEN",
+            Self::ServiceTokenInvalid => "SERVICE_TOKEN_INVALID",
+            Self::NotServiceToken => "NOT_SERVICE_TOKEN",
+            Self::Denied(code) => code,
+            Self::Malformed(_) => "MALFORMED_MESSAGE",
+            Self::LoginSessionExpired => "LOGIN_SESSION_EXPIRED",
+            Self::InvalidCredentials => "INVALID_CREDENTIALS",
+            Self::InvalidCurrentPassword => "INVALID_CURRENT_PASSWORD",
+            Self::NoCredential => "NO_CREDENTIAL",
+            Self::LockedOut => "LOCKED_OUT",
+            Self::Internal(_) => "INTERNAL",
+        }
+    }
+
+    /// The HTTP status an application should answer with.
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::NoToken
+            | Self::TokenInvalid
+            | Self::TokenRevoked
+            | Self::NoServiceToken
+            | Self::ServiceTokenInvalid
+            | Self::InvalidCredentials => 401,
+            Self::NotServiceToken | Self::Denied(_) | Self::InvalidCurrentPassword => 403,
+            Self::Malformed(_) | Self::LoginSessionExpired => 400,
+            Self::NoCredential => 404,
+            Self::LockedOut => 429,
+            Self::Internal(_) => 500,
+        }
+    }
+
+    /// The offending field of a [`Error::Malformed`] message, if any.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::Malformed(field) => Some(field),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    /// Prints the code only, so formatting an error can never leak detail.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for Error {}
