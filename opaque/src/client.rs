@@ -56,6 +56,16 @@ pub struct LoginProof {
     pub export_key: String,
 }
 
+/// What a finished registration yields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrationResult {
+    /// Base64 message to send to the server, which stores the record from it.
+    pub upload: String,
+    /// Base64 export key; stays on the client. It is the same key every later login returns, until the next
+    /// registration (a password change) replaces it.
+    pub export_key: String,
+}
+
 /// In-progress client state. Holds at most one registration and one login, and the password policy
 /// that registration (which includes a password change) must satisfy.
 #[derive(Default)]
@@ -94,6 +104,17 @@ impl Client {
     /// Finish registration with the server's base64 response; returns the base64 upload to store.
     /// The password is checked again: it is passed in again here, so it could differ from the one checked at the start.
     pub fn register_finish(&mut self, password: &[u8], response: &str) -> Result<String, ClientError> {
+        self.register_finish_with_key(password, response).map(|result| result.upload)
+    }
+
+    /// Like [`Client::register_finish`], and also returns the export key. Use it when something on the client is
+    /// protected with the export key (for example a wrapped private key): at registration and at a password change
+    /// the new key is only available from this call.
+    pub fn register_finish_with_key(
+        &mut self,
+        password: &[u8],
+        response: &str,
+    ) -> Result<RegistrationResult, ClientError> {
         self.check_new_password(password)?;
         let response = RegistrationResponse::<DefaultCs>::deserialize(&wire::decode(response).map_err(protocol)?)
             .map_err(protocol)?;
@@ -101,7 +122,10 @@ impl Client {
         let finished = state
             .finish(&mut OsRng, password, response, ClientRegistrationFinishParameters::default())
             .map_err(protocol)?;
-        Ok(wire::encode(finished.message.serialize()))
+        Ok(RegistrationResult {
+            upload: wire::encode(finished.message.serialize()),
+            export_key: wire::encode(finished.export_key.as_slice()),
+        })
     }
 
     /// Start login; returns the base64 request for the server.

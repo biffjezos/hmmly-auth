@@ -8,7 +8,7 @@ const throwsCode = (fn, code) => assert.throws(fn, (e) => e === code || (e && e.
 
 // The exports deployed code relies on are still there, with the same names.
 for (const name of ['init', 'register_start', 'register_finish', 'login_start', 'login_finish',
-                    'set_password_policy', 'set_password_denylist']) {
+                    'set_password_policy', 'set_password_denylist', 'register_finish_with_key']) {
   assert.equal(typeof wasm[name], 'function', `missing export ${name}`);
 }
 wasm.init();
@@ -46,5 +46,10 @@ wasm.register_start(bytes('a-long-enough-password'));
 throwsCode(() => wasm.register_finish(bytes('weak'), 'AAAA'), 'PASSWORD_TOO_SHORT');
 wasm.set_password_denylist((pw) => pw === 'a-long-enough-password');
 throwsCode(() => wasm.register_finish(bytes('a-long-enough-password'), 'AAAA'), 'PASSWORD_DENIED');
+
+// The variant that also returns the export key checks the new password at the second step too.
+wasm.set_password_denylist(null);
+wasm.register_start(bytes('a-long-enough-password'));
+throwsCode(() => wasm.register_finish_with_key(bytes('weak'), 'AAAA'), 'PASSWORD_TOO_SHORT');
 
 console.log('wasm smoke test: ok');

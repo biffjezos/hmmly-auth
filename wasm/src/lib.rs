@@ -1,5 +1,5 @@
 //! Browser OPAQUE client. Exports `init`, `set_password_policy`, `set_password_denylist`, `register_start`,
-//! `register_finish`, `login_start` and `login_finish`; all messages are base64 strings (see `hmmly_auth_opaque::wire`).
+//! `register_finish`, `register_finish_with_key`, `login_start` and `login_finish`; all messages are base64 strings (see `hmmly_auth_opaque::wire`).
 //!
 //! State between a `*_start` and its `*_finish` lives in a thread-local [`Client`]: one registration
 //! and one login can be in progress at a time, which holds for a single-threaded worker.
@@ -84,6 +84,25 @@ pub fn register_finish(password: &[u8], server_response: &str) -> Result<String,
     run(|client| client.register_finish(password, server_response))
 }
 
+/// Finish registration like `register_finish`, and also return the export key: `{ upload, exportKey }` (both base64).
+/// Use it when something in the browser is protected with the export key; at registration and at a password change the
+/// new key is only available from this call. The password is checked again here, like in `register_finish`.
+#[wasm_bindgen]
+pub fn register_finish_with_key(password: &[u8], server_response: &str) -> Result<JsValue, JsValue> {
+    check_new_password(password)?;
+    let result = run(|client| client.register_finish_with_key(password, server_response))?;
+    object([("upload", result.upload), ("exportKey", result.export_key)])
+}
+
+/// A JS object with string fields.
+fn object<const N: usize>(fields: [(&str, String); N]) -> Result<JsValue, JsValue> {
+    let result = Object::new();
+    for (name, value) in fields {
+        Reflect::set(&result, &name.into(), &value.into())?;
+    }
+    Ok(result.into())
+}
+
 /// Start login. Returns the base64 request for the server.
 #[wasm_bindgen]
 pub fn login_start(password: &[u8]) -> Result<String, JsValue> {
@@ -95,8 +114,5 @@ pub fn login_start(password: &[u8]) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn login_finish(password: &[u8], server_response: &str) -> Result<JsValue, JsValue> {
     let proof = run(|client| client.login_finish(password, server_response))?;
-    let result = Object::new();
-    Reflect::set(&result, &"finalization".into(), &proof.finalization.into())?;
-    Reflect::set(&result, &"exportKey".into(), &proof.export_key.into())?;
-    Ok(result.into())
+    object([("finalization", proof.finalization), ("exportKey", proof.export_key)])
 }

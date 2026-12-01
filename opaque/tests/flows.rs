@@ -8,7 +8,6 @@ use hmmly_auth_opaque::{
     MemoryAttempts, MemorySessions, OpaqueServer, PolicyViolation, client::Client, client::ClientError, conformance,
     new_setup, wire,
 };
-use opaque_ke::{ClientRegistration, ClientRegistrationFinishParameters, RegistrationResponse, rand::rngs::OsRng};
 
 /// A client with the policy registration requires (minimum 8 characters).
 fn new_client() -> Client {
@@ -305,9 +304,15 @@ async fn registration_needs_a_policy_and_checks_the_password_at_both_steps() {
     // and the registration can still be finished with the right password afterwards.
     assert_eq!(client.register_finish(b"weak", &response), Err(ClientError::Policy(PolicyViolation::TooShort)));
     assert!(client.register_finish(b"long-enough-password", &response).is_ok());
+
+    // The variant that returns the export key checks the password the same way.
+    let mut keyed = new_client();
+    let response = server.register_start(&id, &keyed.register_start(b"long-enough-password").unwrap()).unwrap();
+    assert_eq!(keyed.register_finish_with_key(b"weak", &response), Err(ClientError::Policy(PolicyViolation::TooShort)));
+    assert!(keyed.register_finish_with_key(b"long-enough-password", &response).is_ok());
 }
 
-/// Register like `register`, but also return the export key the client derives at registration.
+/// Register like `register`, but also return the export key the client gets from `register_finish_with_key`.
 fn register_keeping_export_key(
     server: &Server<'_>,
     creds: &Credentials,
@@ -316,13 +321,12 @@ fn register_keeping_export_key(
     password: &[u8],
 ) -> (Identifier, Vec<u8>) {
     let id = pepper().derive(input);
-    let started = ClientRegistration::<hmmly_auth_opaque::DefaultCs>::start(&mut OsRng, password).unwrap();
-    let response = server.register_start(&id, &wire::encode(started.message.serialize())).unwrap();
-    let response = RegistrationResponse::deserialize(&wire::decode(&response).unwrap()).unwrap();
-    let finished =
-        started.state.finish(&mut OsRng, password, response, ClientRegistrationFinishParameters::default()).unwrap();
-    creds.set(account, &id, server.register_finish(&wire::encode(finished.message.serialize())).unwrap());
-    (id, finished.export_key.to_vec())
+    let mut client = new_client();
+    let request = client.register_start(password).unwrap();
+    let response = server.register_start(&id, &request).unwrap();
+    let finished = client.register_finish_with_key(password, &response).unwrap();
+    creds.set(account, &id, server.register_finish(&finished.upload).unwrap());
+    (id, wire::decode(&finished.export_key).unwrap())
 }
 
 #[tokio::test]

@@ -128,7 +128,7 @@ Stores you implement (native `async fn`, no `dyn`):
 
 Build with `scripts/build-wasm.sh [out-dir]` (needs `wasm-bindgen` CLI matching `Cargo.lock`, and `wasm-opt` from binaryen; it checks the version and says what to install). It runs cargo (release), `wasm-bindgen` with the name section removed, then `wasm-opt -Oz`. Options: `WASM_TARGET` (`web` default), `WASM_FEATURES=panic-hook` (readable panic messages, about 2 KB larger), `MAX_WASM_BYTES` (fail above a budget). Skipping the script and running a plain `wasm-bindgen` leaves the name section in and more than doubles the size (0.1.0: 310,966 bytes; 0.1.1 via the script: 129,896).
 
-Exports: `init()`, `set_password_policy(min, max?)`, `set_password_denylist(callback | null)`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
+Exports: `init()`, `set_password_policy(min, max?)`, `set_password_denylist(callback | null)`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `register_finish_with_key(password, serverResponse) -> { upload, exportKey }`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
 
 ### The OPAQUE export key
 
@@ -137,7 +137,7 @@ Exports: `init()`, `set_password_policy(min, max?)`, `set_password_denylist(call
 - A **new registration gives a new export key, even for the same password**: a password change (or reset, or re-registration) changes it, so anything wrapped with the old key must be re-wrapped at that moment.
 - Changing the server setup or the identifier derivation breaks login altogether (the envelope no longer opens), so both are master-key-grade secrets.
 - The key of the frozen fixture record is pinned in the tests, so a dependency update cannot change how it is derived without failing the build.
-- `register_finish` does not return it yet (only `login_finish` does); a release that adds it is planned for when it is needed.
+- `login_finish` returns it at every login. At registration and at a password change use `register_finish_with_key` (`Client::register_finish_with_key` in Rust, returning the upload and the export key): the new key is only available from that call, and it equals what the next login returns. `register_finish` is unchanged and returns only the upload. Both check the new password against the policy.
 
 ### Password policy (client side)
 
