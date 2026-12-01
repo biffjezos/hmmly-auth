@@ -1,0 +1,124 @@
+# Architecture
+
+hmmly-auth does identity mechanics and nothing else. Everything application-specific plugs in through traits and one generic type parameter.
+
+## Crates
+
+| Crate | Contents | Depends on |
+|---|---|---|
+| `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Keys` (`UserKeys`, `ServiceKeys`), `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate` | serde, jsonwebtoken |
+| `hmmly-auth-opaque` | `DefaultCs`, `Identifier`, `HmacPepper`, `OpaqueServer`, store traits, in-memory stores; wire (base64) helpers | opaque-ke, hmac, sha2, base64 |
+| `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `IntoResponse` for `Error` | core, axum |
+| `hmmly-auth-wasm` | browser client, same cipher suite | opaque (suite only) |
+
+No crate depends on a database, on tokio, or reads the environment. `opaque` has a `server` feature (default); the WASM crate uses it without that feature.
+
+## Claims
+
+```rust
+pub struct Claims<E> {
+    pub sub: String, pub role: String, pub tv: Option<u32>,
+    pub iat: u64, pub exp: u64,
+    #[serde(flatten)] pub ext: E,          // application-defined fields
+}
+```
+Registered claim names are fixed (`sub`, `role`, `tv`, `iat`, `exp`) so tokens issued by earlier systems with the same names keep verifying. `E` must not reuse those names; a test rejects colliding extension types. `tv` is the token version used for revocation; tokens without it (e.g. guests) are not revocable unless a policy says so.
+
+`ServiceClaims { sub, role, exp, iat: Option<u64> }` is a separate type signed with `ServiceKeys`. User and service tokens use separate key types so a user token can never be verified as a service token or the reverse.
+
+## Keys
+
+`Keys` wraps the signing and verification keys and the pinned algorithm (HS256 today). `Keys::sign` and `Keys::verify` are the only places a JWT is built or parsed. The algorithm is pinned, never read from the token header. A verify-only constructor is reserved for asymmetric algorithms later; the public API does not change.
+
+## Authentication and policy
+
+```rust
+pub trait App: 'static {
+    type Ext: Serialize + DeserializeOwned + Send;
+    type Versions: TokenVersionStore;       // revocation lookup
+}
+pub trait Policy<A: App> {
+    fn check(claims: &Claims<A::Ext>) -> Result<(), Denied>;      // Denied(&'static str) = stable code
+    fn revocable(claims: &Claims<A::Ext>) -> bool { true }       // fail closed by default
+}
+pub async fn authenticate<A: App, P: Policy<A>>(keys: &UserKeys, versions: &A::Versions, token: &str)
+    -> Result<Claims<A::Ext>, Error>;
+```
+`authenticate` verifies signature and expiry, applies the policy, then (if `revocable`) requires the stored token version to equal `tv`. A missing account counts as revoked. The library ships `Any` (allows everything; revocable iff the token has `tv`). Applications define their own policies (admin, registered, ...) as zero-sized types.
+
+`TokenVersionStore::token_version(&self, account) -> Result<Option<u32>, StoreError>`; `None` means the account no longer exists.
+
+axum: `Auth<A, P>` is the one extractor. It needs `UserKeys` and `Arc<A::Versions>` in state (`FromRef`). `ServiceAuth` checks the service token header with `ServiceKeys` and requires `role == "service"`.
+
+## OPAQUE
+
+Cipher suite (a compatibility contract, pinned in `opaque` and used by both server and WASM): Ristretto255 OPRF, `TripleDh<Ristretto255, Sha512>`, `Argon2<'static>` with the crate's default parameters, `ServerLoginParameters::default()`. `opaque-ke` is pinned to `4.1.0-pre.1` for byte compatibility with existing records; moving to a stable release is a tracked item.
+
+Identifiers:
+```rust
+pub struct Identifier(/* opaque bytes */);        // only constructible via IdentifierDeriver, HmacPepper or a CredentialStore
+pub trait IdentifierDeriver { fn derive(&self, client_input: &str) -> Identifier; }
+pub struct HmacPepper(..);                        // identifier = hex(HMAC-SHA256(pepper, client_input))
+```
+The identifier is the OPAQUE credential identifier. Because `Identifier` has no public byte constructor and every OPAQUE call takes `&Identifier` (login and password change take it from the store), an application cannot register under one identifier and log in under another.
+
+Stores (all `async fn`, no object safety needed):
+```rust
+pub struct Credential { pub account: String, pub identifier: Identifier, pub record: Vec<u8> }
+pub trait CredentialStore { by_identifier(&Identifier) / by_account(&str) -> Result<Option<Credential>, StoreError> }
+pub trait SessionStore    { put(key, bytes, ttl) / take(key) -> Result<Option<Vec<u8>>, StoreError> }   // one-time take
+pub trait AttemptStore    { count(key) / fail(key, window) / clear(key) -> Result<_, StoreError> }
+```
+`SessionStore` holds serialized, one-time OPAQUE state, so a shared backend (for several replicas) is just a key-value table. `MemorySessions` and `MemoryAttempts` are provided and are correct for a single process.
+
+```rust
+pub struct OpaqueServer<C, S, A> { .. }
+OpaqueServer::new(setup: &[u8], creds: C, sessions: S, attempts: A, lockout: Lockouts) -> Result<Self, Error>
+register_start(&self, &Identifier, request: &str) -> Result<String, Error>
+register_finish(&self, upload: &str) -> Result<Vec<u8>, Error>                  // record to store with the new account
+login_start(&self, &Identifier, request: &str) -> Result<LoginChallenge, Error> // unknown identifiers get a dummy response (no enumeration)
+login_finish(&self, state_token: &str, finalization: &str) -> Result<String, Error>   // returns the account id
+change_password_start(&self, account: &str, cred_request: &str, reg_request: &str) -> Result<PasswordChallenge, Error>
+change_password_finish(&self, account: &str, state_token: &str, finalization: &str, upload: &str) -> Result<Vec<u8>, Error>
+```
+- All messages are base64 strings; the library owns the wire format on both ends (server and WASM). Decoding and deserialization failures are `Malformed(field)`.
+- Login state is bound to the account found at `login_start`, so `login_finish` returns that account; no second lookup by identifier.
+- `change_password_finish` returns the new record only if the proof of the current password verifies. State is one-time, bound to the account, TTL 120 s.
+- `Lockouts { login: Option<Lockout>, password_change: Option<Lockout> }` with `Lockout { max_failures, window }`. Default: login off, password change 5 failures / 15 min. Login lockout is opt-in because it can be abused to lock out a victim; it is keyed by identifier, so it leaks nothing about which accounts exist.
+- `ServerSetup` bytes are passed in by the application (`OpaqueServer::new`); `new_setup()` generates fresh ones. Never a global.
+
+## Errors
+
+One enum, `Error`, with `code() -> &'static str` and `status() -> u16`; `hmmly-auth-axum` implements `IntoResponse` with a body of `{ "code": ... }` only. No text.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `NO_TOKEN` | 401 | no bearer token |
+| `TOKEN_INVALID` | 401 | bad signature, expired, malformed |
+| `TOKEN_REVOKED` | 401 | token version mismatch or account gone |
+| `NO_SERVICE_TOKEN` / `SERVICE_TOKEN_INVALID` | 401 | missing / invalid service token |
+| `NOT_SERVICE_TOKEN` | 403 | valid token, role is not `service` |
+| (policy code) | 403 | the code carried by `Denied(code)` |
+| `MALFORMED_MESSAGE` | 400 | base64 or OPAQUE message did not parse (field name in `detail()`) |
+| `LOGIN_SESSION_EXPIRED` | 400 | unknown, used or expired state token |
+| `INVALID_CREDENTIALS` | 401 | login proof failed |
+| `INVALID_CURRENT_PASSWORD` | 403 | password-change proof failed |
+| `NO_CREDENTIAL` | 404 | account has no OPAQUE record |
+| `LOCKED_OUT` | 429 | too many failures |
+| `INTERNAL` | 500 | store or crypto failure (details never leave the library) |
+
+## Security rules baked into the design
+- Algorithm pinned; tokens never choose it. Separate key types for user and service tokens.
+- Fail closed: unknown account, missing version, store error all deny.
+- Secrets are never logged or included in errors. State tokens come from the OS random generator (128 bits).
+- No PII in claims by default: `E` is whatever the application chooses, and the docs recommend identifiers only.
+- Store errors surface as `INTERNAL`; detail goes to the application's own logging through `StoreError`, not to clients.
+
+## Testing
+- Unit tests for claims (flatten, collision), keys (algorithm pinning, expiry), policy and revocation.
+- A shared conformance suite for each store trait, run against the in-memory stores and available to applications for theirs.
+- OPAQUE round trips in Rust (client and server) for register, login, wrong password, password change, replayed and expired state, lockout.
+- Fixtures: tokens and records produced by the previous system must verify and log in, run by the consuming application.
+
+## Out of scope
+Authorization (tiers, features, quotas), routes and HTTP handlers, database code, gateway header trust (applications should use signed assertions, which this library's `Keys` and `Claims<E>` already support), other web frameworks, OAuth/OIDC.
