@@ -1,0 +1,29 @@
+[package]
+name         = "hmmly-auth-opaque"
+description  = "OPAQUE cipher suite, identifiers, server flows and stores for hmmly-auth"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+publish.workspace      = true
+
+[features]
+default = ["server"]
+# The server flows. The browser client needs only the cipher suite and wire helpers.
+server  = ["dep:hmmly-auth-core", "dep:hmac", "dep:hex"]
+# Behaviour checks every SessionStore / AttemptStore implementation must pass.
+conformance = ["server"]
+
+[dependencies]
+opaque-ke         = { workspace = true }
+sha2              = { workspace = true }
+base64            = { workspace = true }
+hmmly-auth-core   = { workspace = true, optional = true }
+hmac              = { workspace = true, optional = true }
+hex               = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio.workspace = true
+hmmly-auth-opaque = { path = ".", features = ["conformance"] }
+
+[lints]
+workspace = true

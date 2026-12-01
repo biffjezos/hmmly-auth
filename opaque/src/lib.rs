@@ -1,0 +1,26 @@
+//! OPAQUE for hmmly-auth: the pinned cipher suite and wire format, the browser-side [`client`],
+//! and (with the default `server` feature) identifiers, stores and the server flows.
+
+pub mod client;
+mod suite;
+
+pub use suite::{DefaultCs, wire};
+
+#[cfg(feature = "conformance")]
+pub mod conformance;
+#[cfg(feature = "server")]
+mod identifier;
+#[cfg(feature = "server")]
+mod memory;
+#[cfg(feature = "server")]
+mod server;
+#[cfg(feature = "server")]
+mod store;
+
+#[cfg(feature = "server")]
+pub use {
+    identifier::{HmacPepper, Identifier, IdentifierDeriver},
+    memory::{MemoryAttempts, MemorySessions},
+    server::{LoginChallenge, OpaqueServer, PasswordChallenge, new_setup},
+    store::{AttemptStore, Credential, CredentialStore, Lockout, Lockouts, SessionStore},
+};
