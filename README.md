@@ -12,6 +12,7 @@ The library has no database code, no app routes and no user-facing text. Applica
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Public API for consumers: [API.md](API.md)
 - Releases: [CHANGELOG.md](CHANGELOG.md), semver git tags `vX.Y.Z`
+- Proposals (not implemented): [docs/proposals/hmmly-keys.md](docs/proposals/hmmly-keys.md)
 
 Depend on a tag, never a branch:
 
