@@ -2,6 +2,10 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## Unreleased
+
+- Tests: the OPAQUE export key is fixed by the registration (equal at registration and at every login), changes with every new registration even for the same password, and the export key of the frozen fixture record is pinned (old-code and library derivations must agree). Documented in API.md. No code change.
+
 ## 0.3.2
 
 No API or wire-format change. The first release built and attested by CI.

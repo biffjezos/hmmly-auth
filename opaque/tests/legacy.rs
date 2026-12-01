@@ -174,6 +174,7 @@ async fn library_client_and_records_work_with_the_old_server() {
 const FIXTURE_SETUP: &str = include_str!("legacy_fixture/setup.b64");
 const FIXTURE_RECORD: &str = include_str!("legacy_fixture/record.b64");
 const FIXTURE_IDENTIFIER: &str = include_str!("legacy_fixture/identifier.txt");
+const FIXTURE_EXPORT_KEY: &str = include_str!("legacy_fixture/export_key.b64");
 const FIXTURE_PASSWORD: &[u8] = b"fixture-password";
 
 #[tokio::test]
@@ -206,9 +207,41 @@ fn regenerate_fixture() {
     let mut client = old::ClientSide::new();
     let response = old::register_start(&setup, &client.register_start(FIXTURE_PASSWORD), id.as_bytes());
     let record = old::register_finish(&client.register_finish(FIXTURE_PASSWORD, &response));
+    let mut login_client = old::ClientSide::new();
+    let (login_response, _state) =
+        old::login_start(&setup, &record, &login_client.login_start(FIXTURE_PASSWORD), id.as_bytes());
+    let (_, export_key) = login_client.login_finish(FIXTURE_PASSWORD, &login_response).unwrap();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/legacy_fixture");
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(format!("{dir}/setup.b64"), wire::encode(setup.serialize())).unwrap();
     std::fs::write(format!("{dir}/record.b64"), wire::encode(record)).unwrap();
     std::fs::write(format!("{dir}/identifier.txt"), id).unwrap();
+    std::fs::write(format!("{dir}/export_key.b64"), wire::encode(export_key)).unwrap();
+}
+
+/// The export key of the frozen record is a compatibility contract too: keys wrapped with it (for example a
+/// password-wrapped private key) become undecryptable if a dependency update changes how it is derived.
+#[tokio::test]
+async fn the_export_key_of_the_frozen_record_never_changes() {
+    let frozen = FIXTURE_EXPORT_KEY.trim();
+
+    // Through the library.
+    let store = One::default();
+    let server = library_server(&wire::decode(FIXTURE_SETUP.trim()).unwrap(), &store);
+    let id = Identifier::from_stored(FIXTURE_IDENTIFIER.trim().as_bytes());
+    let record = wire::decode(FIXTURE_RECORD.trim()).unwrap();
+    *store.0.lock().unwrap() =
+        Some(Credential { account: "fixture".into(), identifier: id.clone(), record: record.clone() });
+    let mut client = new_client();
+    let challenge = server.login_start(&id, &client.login_start(FIXTURE_PASSWORD).unwrap()).await.unwrap();
+    let proof = client.login_finish(FIXTURE_PASSWORD, &challenge.response).unwrap();
+    assert_eq!(proof.export_key, frozen, "library client");
+
+    // Through the old code's own calls, against the same record.
+    let setup = opaque_ke::ServerSetup::<old::Cs>::deserialize(&wire::decode(FIXTURE_SETUP.trim()).unwrap()).unwrap();
+    let mut old_client = old::ClientSide::new();
+    let (response, _state) =
+        old::login_start(&setup, &record, &old_client.login_start(FIXTURE_PASSWORD), id.as_bytes());
+    let (_, old_export_key) = old_client.login_finish(FIXTURE_PASSWORD, &response).unwrap();
+    assert_eq!(wire::encode(old_export_key), frozen, "old code");
 }

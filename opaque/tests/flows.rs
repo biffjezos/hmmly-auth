@@ -8,6 +8,7 @@ use hmmly_auth_opaque::{
     MemoryAttempts, MemorySessions, OpaqueServer, PolicyViolation, client::Client, client::ClientError, conformance,
     new_setup, wire,
 };
+use opaque_ke::{ClientRegistration, ClientRegistrationFinishParameters, RegistrationResponse, rand::rngs::OsRng};
 
 /// A client with the policy registration requires (minimum 8 characters).
 fn new_client() -> Client {
@@ -304,4 +305,46 @@ async fn registration_needs_a_policy_and_checks_the_password_at_both_steps() {
     // and the registration can still be finished with the right password afterwards.
     assert_eq!(client.register_finish(b"weak", &response), Err(ClientError::Policy(PolicyViolation::TooShort)));
     assert!(client.register_finish(b"long-enough-password", &response).is_ok());
+}
+
+/// Register like `register`, but also return the export key the client derives at registration.
+fn register_keeping_export_key(
+    server: &Server<'_>,
+    creds: &Credentials,
+    account: &str,
+    input: &str,
+    password: &[u8],
+) -> (Identifier, Vec<u8>) {
+    let id = pepper().derive(input);
+    let started = ClientRegistration::<hmmly_auth_opaque::DefaultCs>::start(&mut OsRng, password).unwrap();
+    let response = server.register_start(&id, &wire::encode(started.message.serialize())).unwrap();
+    let response = RegistrationResponse::deserialize(&wire::decode(&response).unwrap()).unwrap();
+    let finished =
+        started.state.finish(&mut OsRng, password, response, ClientRegistrationFinishParameters::default()).unwrap();
+    creds.set(account, &id, server.register_finish(&wire::encode(finished.message.serialize())).unwrap());
+    (id, finished.export_key.to_vec())
+}
+
+#[tokio::test]
+async fn the_export_key_is_fixed_by_the_registration_and_changes_with_a_new_one() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+
+    // Registration time and every later login give the same export key.
+    let (id, first) = register_keeping_export_key(&server, &creds, "acct1", "input-1", b"password-one");
+    let (_, login_key) = login(&server, &id, b"password-one").await.unwrap();
+    assert_eq!(wire::decode(&login_key).unwrap(), first, "registration and login agree");
+    assert_eq!(login(&server, &id, b"password-one").await.unwrap().1, login_key, "stable across logins");
+
+    // A new registration (a password change, even to the same password) gets a new export key.
+    let (_, second) = register_keeping_export_key(&server, &creds, "acct1", "input-1", b"password-one");
+    assert_ne!(second, first, "re-registering changes the export key even with the same password");
+    assert_eq!(wire::decode(&login(&server, &id, b"password-one").await.unwrap().1).unwrap(), second);
+
+    // Another password, another key; another identifier under the same setup, another key.
+    let (_, other_password) = register_keeping_export_key(&server, &creds, "acct1", "input-1", b"password-two");
+    assert_ne!(other_password, second);
+    let (_, other_account) = register_keeping_export_key(&server, &creds, "acct2", "input-2", b"password-one");
+    assert_ne!(other_account, second);
+    assert_eq!(first.len(), 64, "a 64-byte key");
 }

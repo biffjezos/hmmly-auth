@@ -130,6 +130,15 @@ Build with `scripts/build-wasm.sh [out-dir]` (needs `wasm-bindgen` CLI matching 
 
 Exports: `init()`, `set_password_policy(min, max?)`, `set_password_denylist(callback | null)`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
 
+### The OPAQUE export key
+
+`login_finish` returns an `exportKey`: 64 bytes that never leave the client and that the server cannot compute. It is fixed by the registration record, so it can protect data on the client (for example a wrapped private key). Facts, each covered by a test:
+- The same password, record, server setup and identifier always give the same export key, at registration and at every later login.
+- A **new registration gives a new export key, even for the same password**: a password change (or reset, or re-registration) changes it, so anything wrapped with the old key must be re-wrapped at that moment.
+- Changing the server setup or the identifier derivation breaks login altogether (the envelope no longer opens), so both are master-key-grade secrets.
+- The key of the frozen fixture record is pinned in the tests, so a dependency update cannot change how it is derived without failing the build.
+- `register_finish` does not return it yet (only `login_finish` does); a release that adds it is planned for when it is needed.
+
 ### Password policy (client side)
 
 ```js
