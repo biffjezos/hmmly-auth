@@ -1,9 +1,15 @@
-# Checks on every push to main and every pull request. Enable by copying to .github/workflows/ci.yml.
+# Checks on every push to main and every pull request; also runnable by hand (Actions -> ci -> "Run workflow").
+# Enable by copying to .github/workflows/ci.yml. Needs no secrets and only GitHub-provided actions.
 name: ci
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:

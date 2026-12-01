@@ -14,8 +14,10 @@ The library has no database code, no app routes and no user-facing text. Applica
 - Releases: [CHANGELOG.md](CHANGELOG.md), semver git tags `vX.Y.Z`
 - Proposals (not implemented): [docs/proposals/hmmly-keys.md](docs/proposals/hmmly-keys.md)
 
+**Status: pre-release, under development.** The API can still change between 0.x versions (see the changelog), the authentication code has not had an independent review, and no license has been chosen yet.
+
 Depend on a tag, never a branch:
 
 ```toml
-hmmly-auth-core = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
+hmmly-auth-core = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.3.2" }
 ```
