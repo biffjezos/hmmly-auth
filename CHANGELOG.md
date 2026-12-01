@@ -10,4 +10,4 @@ First release.
 - `hmmly-auth-opaque`: pinned cipher suite (Ristretto255, TripleDH/SHA-512, Argon2 default parameters), base64 wire format, `client::Client`, `OpaqueServer` (register, login, password change), `Identifier` / `HmacPepper`, `CredentialStore` / `SessionStore` / `AttemptStore`, `MemorySessions` / `MemoryAttempts`, `conformance` checks, `Lockouts` (login off by default, password change 5 failures / 15 minutes).
 - `hmmly-auth-axum`: `Auth<A, P>`, `ServiceAuth`, `Rejection`.
 - `hmmly-auth-wasm`: browser client exporting `init`, `register_start`, `register_finish`, `login_start`, `login_finish`.
-- Pins `opaque-ke` 4.1.0-pre.1 for byte compatibility with existing records.
+- Pins `opaque-ke` exactly (`=4.1.0-pre.1`) for byte compatibility with existing records.

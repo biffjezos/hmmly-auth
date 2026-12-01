@@ -14,7 +14,7 @@ hmmly-auth-opaque = { path = "opaque", default-features = false }
 serde             = { version = "1", features = ["derive"] }
 serde_json        = "1"
 jsonwebtoken      = "9"
-opaque-ke         = { version = "4.1.0-pre.1", default-features = false, features = ["ristretto255", "argon2", "std"] }
+opaque-ke         = { version = "=4.1.0-pre.1", default-features = false, features = ["ristretto255", "argon2", "std"] }
 base64            = "0.22"
 hmac              = "0.12"
 sha2              = "0.10"

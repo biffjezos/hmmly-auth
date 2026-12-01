@@ -102,6 +102,6 @@ Build: `cargo build -p hmmly-auth-wasm --target wasm32-unknown-unknown --release
 ## Compatibility contracts
 
 - Claim names `sub`, `role`, `tv`, `iat`, `exp`; extension fields are flattened next to them.
-- Cipher suite: Ristretto255, `TripleDh<Ristretto255, Sha512>`, `Argon2<'static>` default parameters (19 MiB, 2 passes, 1 lane); `opaque-ke` `4.1.0-pre.1`. Existing records and clients stay valid only while these stay fixed.
+- Cipher suite: Ristretto255, `TripleDh<Ristretto255, Sha512>`, `Argon2<'static>` default parameters (19 MiB, 2 passes, 1 lane); `opaque-ke` pinned exactly (`=4.1.0-pre.1`; a caret range would let a consumer without a lockfile float to a newer pre-release). Existing records and clients stay valid only while these stay fixed.
 - The OPAQUE credential identifier is the bytes of the `Identifier`; for `HmacPepper` the lowercase hex of HMAC-SHA256.
 - `ServerLoginParameters::default()` (no context string, no custom identifiers).
