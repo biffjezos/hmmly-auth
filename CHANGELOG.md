@@ -2,6 +2,10 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## Unreleased
+
+- `scripts/toolchain.env`: the binaryen 121 tarball checksum is filled in (provenance in the file), so `install-binaryen.sh` and the release workflow can run with the pinned binaryen. Not yet exercised end to end. The tags 0.2.1, 0.3.0 and 0.3.1 predate it: at those commits the checksum is empty and the pinned build refuses to run.
+
 ## 0.3.1
 
 Throttling. Additive; the one move keeps the old paths working.
