@@ -2,6 +2,16 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.2.1
+
+No API or wire-format change.
+
+- Release integrity tooling for the browser client: `scripts/release-assets.sh` (writes `SHA256SUMS`, `SRI`, `BUILD-INFO`), `scripts/verify-release.sh` (rebuild and compare), a pinned compiler (`rust-toolchain.toml`), `scripts/install-binaryen.sh` with `scripts/toolchain.env`. The build now uses `--locked` and remaps absolute paths, so it is independent of the directory it is built in (tested); its output differs from the 0.1.1 and 0.2.0 builds.
+- Binaryen is pinned to version 121, but the tarball checksum is NOT filled in yet: the install script and the release script refuse to work with an unverified one until it is. The size and hashes of a pinned build may therefore differ from the trial builds made so far (129,703 bytes with binaryen 108).
+- Minimum supported Rust version corrected to 1.88 (it was declared 1.85, which the dependency tree never allowed); verified building and testing with 1.88.
+- `deny.toml` and `cargo deny check` (advisories, licenses, sources). Two advisories in the pinned `opaque-ke` pre-release's dependencies are ignored with written reasons (RUSTSEC-2026-0620 curve25519-dalek AVX-512 backend: not used on stable or in the browser build; RUSTSEC-2026-0387 crypto-bigint timing: not reached by the Ristretto255 suite, judged from the code). The real fix is a newer `opaque-ke`.
+- Ready-made CI and release workflows in `ci/workflows/` (not active: they must be copied into `.github/workflows/` by someone with that permission). No license file yet (the owner has not chosen one).
+
 ## 0.2.0
 
 Security hardening. Core is additive (every 0.1 call still works, and the 0.1 tests pass unchanged); the breaking points are listed below.

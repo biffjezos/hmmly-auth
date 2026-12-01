@@ -1,0 +1,31 @@
+# When a release is published: rebuild the browser client with the pinned tools, attach the files with
+# checksums, and publish a signed build-provenance attestation (Sigstore, no key to manage).
+# Enable by copying to .github/workflows/release.yml.
+name: release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # attach files to the release
+      id-token: write      # Sigstore signing identity for the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - run: cargo install wasm-bindgen-cli --locked --version "$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)"
+      - run: scripts/install-binaryen.sh "$HOME/binaryen" && echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
+      - run: scripts/release-assets.sh dist/release
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/release/hmmly_auth_wasm*
+      - run: gh release upload "$TAG" dist/release/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

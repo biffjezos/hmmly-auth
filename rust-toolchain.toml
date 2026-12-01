@@ -1,0 +1,8 @@
+# The exact compiler the release build (and CI) uses. Part of what makes the browser client rebuildable
+# byte for byte; changing it changes the built files. The minimum supported Rust version is separate:
+# `rust-version` in Cargo.toml.
+[toolchain]
+channel    = "1.97.0"
+profile    = "minimal"
+components = ["rustfmt", "clippy"]
+targets    = ["wasm32-unknown-unknown"]

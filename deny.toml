@@ -1,0 +1,32 @@
+# Dependency policy, checked by `cargo deny check` (CI and before every release).
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
+
+[advisories]
+# Known vulnerabilities and unmaintained crates fail the check. An advisory may be ignored only with a written
+# reason, and only while that reason holds. Both entries below come in through the pinned `opaque-ke`
+# pre-release; the real fix is a newer opaque-ke (tracked in the project notes).
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: only the AVX-512 backend is affected, and for 4.x that needs a nightly compiler (the advisory itself says to build on stable). We build on the pinned stable toolchain, and the browser build uses the plain 32-bit backend." },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5: arrives via elliptic-curve. The Ristretto255 suite does its secret arithmetic in curve25519-dalek; the only elliptic-curve code it touches is hash-based message expansion (no big-integer arithmetic). Judged from reading the code, not proven." },
+]
+
+[licenses]
+# Only permissive licenses may enter the tree.
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Our own crates are not published and carry no license field yet.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true   # our own path dependencies
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

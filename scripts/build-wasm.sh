@@ -20,7 +20,11 @@ if [ "$have" != "$want" ]; then
   exit 1
 fi
 
-cargo build -p hmmly-auth-wasm --target wasm32-unknown-unknown --release ${WASM_FEATURES:+--features "$WASM_FEATURES"}
+# Make the output independent of where it is built: no absolute path of this checkout, of cargo's
+# home (registry sources) or of rustup's home ends up in the file. The `/rustc/<commit>/` paths are
+# already fixed by the toolchain pinned in rust-toolchain.toml.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+cargo build --locked -p hmmly-auth-wasm --target wasm32-unknown-unknown --release ${WASM_FEATURES:+--features "$WASM_FEATURES"}
 rm -rf "$out"
 wasm-bindgen --target "$target" --remove-name-section --remove-producers-section --out-dir "$out" "$raw"
 before="$(stat -c %s "$wasm")"

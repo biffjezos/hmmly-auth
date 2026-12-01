@@ -130,6 +130,17 @@ Build with `scripts/build-wasm.sh [out-dir]` (needs `wasm-bindgen` CLI matching 
 
 Exports: `init()`, `register_start(password: Uint8Array) -> string`, `register_finish(password, serverResponse) -> string`, `login_start(password) -> string`, `login_finish(password, serverResponse) -> { finalization, exportKey }`. A wrong password throws `"Incorrect password."`. `init()` installs the panic hook only when built with the `panic-hook` feature.
 
+## Building and verifying the browser client
+
+Each release publishes the built files together with `SHA256SUMS` (sha256 of every file), `SRI` (sha384 integrity values) and `BUILD-INFO` (commit, `Cargo.lock` hash, rustc, wasm-bindgen and binaryen versions; no dates).
+
+- **Use the hashes in the page.** `<script type="module" src="hmmly_auth_wasm.js" integrity="sha384-...">` and `fetch(url, { integrity: "sha384-..." })` for the wasm, with the values from `SRI`.
+- **Rebuild and compare.** On the tagged commit, with the pinned tools, `scripts/verify-release.sh path/to/SHA256SUMS` rebuilds the client and fails if any file differs. The build is independent of the directory it runs in (tested: the same sources built from a different path give byte-identical files). It depends on the exact compiler (`rust-toolchain.toml`), `Cargo.lock` (which pins wasm-bindgen; the script checks the CLI version) and the pinned binaryen (`scripts/toolchain.env`, installed with `scripts/install-binaryen.sh`).
+- **Provenance.** With the CI workflow enabled (`ci/README.md`), each release also carries a signed build-provenance attestation: `gh attestation verify <file> --repo biffjezos/hmmly-auth`.
+- **Status of the binaryen pin.** The pinned version is recorded, but its tarball checksum is not filled in yet, so `install-binaryen.sh` refuses to run and `release-assets.sh` refuses to build with any other binaryen. `RELEASE_ALLOW_UNPINNED=1` allows a local trial; its `BUILD-INFO` says UNPINNED and it is not a reference build.
+- **What this does and does not protect.** Hashes and reproducible builds show that the files in a release are the ones the source produces, and catch tampering with the files or their hosting. They do NOT protect a user from a server that is compromised at the moment it serves the page, because that server can serve HTML naming different hashes. Only hashes that outsiders publish and compare, or a native or signed client, address that.
+- Minimum supported Rust version: 1.88 (0.2.0 and earlier declared 1.85, which the dependencies never allowed). `cargo deny check` (advisories, licenses, sources) runs in CI; its two ignored advisories, with the reasons, are in `deny.toml`.
+
 ## Error codes
 
 | Code | Status | Meaning |
