@@ -11,9 +11,9 @@ Public repository. This session owns ONLY this library. Never reference or assum
 
 ## Layout (cargo workspace)
 - `core/`   (`hmmly-auth-core`)   claims, keys, token sign/verify, service tokens, Policy, TokenVersionStore, errors. No HTTP, no OPAQUE.
-- `opaque/` (`hmmly-auth-opaque`) pinned cipher suite, identifiers, server flows, stores, in-memory stores. `server` feature (default) vs. suite-only for the WASM client.
+- `opaque/` (`hmmly-auth-opaque`) pinned cipher suite, wire format, shared `client::Client`; with the default `server` feature also identifiers, server flows, stores and in-memory stores; `conformance` feature for store checks.
 - `axum/`   (`hmmly-auth-axum`)   extractors `Auth<A, P>` and `ServiceAuth`. Nothing else.
-- `wasm/`   (`hmmly-auth-wasm`)   browser OPAQUE client (cdylib) + thin JS wrapper.
+- `wasm/`   (`hmmly-auth-wasm`)   `wasm-bindgen` wrapper around `client::Client` (cdylib). The generated JS is the JS API.
 
 See `ARCHITECTURE.md` for the design and the stable error codes.
 
@@ -35,4 +35,5 @@ See `ARCHITECTURE.md` for the design and the stable error codes.
 
 ## Working rules
 - `cargo fmt`, `cargo clippy`, `cargo test --workspace` must pass before every commit.
-- Every store implementation must pass the shared conformance tests in `opaque/tests` and `core/tests`.
+- Every session and attempt store implementation must pass `hmmly_auth_opaque::conformance`.
+- The wasm crate must keep building for `wasm32-unknown-unknown` (`cargo build -p hmmly-auth-wasm --target wasm32-unknown-unknown --release`).

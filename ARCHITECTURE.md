@@ -7,11 +7,11 @@ hmmly-auth does identity mechanics and nothing else. Everything application-spec
 | Crate | Contents | Depends on |
 |---|---|---|
 | `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Keys` (`UserKeys`, `ServiceKeys`), `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate` | serde, jsonwebtoken |
-| `hmmly-auth-opaque` | `DefaultCs`, `Identifier`, `HmacPepper`, `OpaqueServer`, store traits, in-memory stores; wire (base64) helpers | opaque-ke, hmac, sha2, base64 |
-| `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `IntoResponse` for `Error` | core, axum |
-| `hmmly-auth-wasm` | browser client, same cipher suite | opaque (suite only) |
+| `hmmly-auth-opaque` | `DefaultCs`, wire (base64) helpers, `client::Client`; with `server`: `Identifier`, `HmacPepper`, `OpaqueServer`, store traits, in-memory stores; with `conformance`: store checks | opaque-ke, sha2, base64; `server` adds core, hmac, hex |
+| `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `Rejection` | core, axum |
+| `hmmly-auth-wasm` | `wasm-bindgen` wrapper around `client::Client` | opaque without `server` |
 
-No crate depends on a database, on tokio, or reads the environment. `opaque` has a `server` feature (default); the WASM crate uses it without that feature.
+No crate depends on a database or on tokio at runtime, and none reads the environment. The browser build pulls in only the cipher suite and the client.
 
 ## Claims
 
@@ -46,9 +46,9 @@ pub async fn authenticate<A: App, P: Policy<A>>(keys: &UserKeys, versions: &A::V
 ```
 `authenticate` verifies signature and expiry, applies the policy, then (if `revocable`) requires the stored token version to equal `tv`. A missing account counts as revoked. The library ships `Any` (allows everything; revocable iff the token has `tv`). Applications define their own policies (admin, registered, ...) as zero-sized types.
 
-`TokenVersionStore::token_version(&self, account) -> Result<Option<u32>, StoreError>`; `None` means the account no longer exists.
+`TokenVersionStore::token_version(&self, account) -> Result<Option<u32>, Error>`; `None` means the account no longer exists. Policy is checked before the store, so refused requests never cost a lookup.
 
-axum: `Auth<A, P>` is the one extractor. It needs `UserKeys` and `Arc<A::Versions>` in state (`FromRef`). `ServiceAuth` checks the service token header with `ServiceKeys` and requires `role == "service"`.
+axum: `Auth<A, P>` is the one extractor (destructure with `Auth { claims, .. }`). State must provide `Arc<UserKeys>` and `Arc<A::Versions>` through `FromRef`. `ServiceAuth` reads the `x-service-token` header, needs `Arc<ServiceKeys>`, and requires `role == "service"`. Both reject with `Rejection(Error)`, which answers with the error's status and `{ "code": ... }`; wrap or map it for your own messages (a newtype, because `Error` and axum's `IntoResponse` are both foreign to the axum crate).
 
 ## OPAQUE
 
@@ -56,13 +56,13 @@ Cipher suite (a compatibility contract, pinned in `opaque` and used by both serv
 
 Identifiers:
 ```rust
-pub struct Identifier(/* opaque bytes */);        // only constructible via IdentifierDeriver, HmacPepper or a CredentialStore
+pub struct Identifier(/* bytes */);               // Identifier::from_stored(bytes) is for store implementations only
 pub trait IdentifierDeriver { fn derive(&self, client_input: &str) -> Identifier; }
-pub struct HmacPepper(..);                        // identifier = hex(HMAC-SHA256(pepper, client_input))
+pub struct HmacPepper(..);                        // HmacPepper::new(pepper) rejects an empty pepper; identifier = hex(HMAC-SHA256(pepper, client_input))
 ```
-The identifier is the OPAQUE credential identifier. Because `Identifier` has no public byte constructor and every OPAQUE call takes `&Identifier` (login and password change take it from the store), an application cannot register under one identifier and log in under another.
+The identifier is the OPAQUE credential identifier. Every server call takes an `&Identifier` (never raw bytes), and password change takes it from the stored credential, so ordinary code cannot register under one identifier and log in under another.
 
-Stores (all `async fn`, no object safety needed):
+Stores (native `async fn` in traits; implemented once and used generically, no `dyn`):
 ```rust
 pub struct Credential { pub account: String, pub identifier: Identifier, pub record: Vec<u8> }
 pub trait CredentialStore { by_identifier(&Identifier) / by_account(&str) -> Result<Option<Credential>, StoreError> }
@@ -73,7 +73,7 @@ pub trait AttemptStore    { count(key) / fail(key, window) / clear(key) -> Resul
 
 ```rust
 pub struct OpaqueServer<C, S, A> { .. }
-OpaqueServer::new(setup: &[u8], creds: C, sessions: S, attempts: A, lockout: Lockouts) -> Result<Self, Error>
+OpaqueServer::new(setup: &[u8], creds: C, sessions: S, attempts: A, lockouts: Lockouts) -> Result<Self, Error>
 register_start(&self, &Identifier, request: &str) -> Result<String, Error>
 register_finish(&self, upload: &str) -> Result<Vec<u8>, Error>                  // record to store with the new account
 login_start(&self, &Identifier, request: &str) -> Result<LoginChallenge, Error> // unknown identifiers get a dummy response (no enumeration)
@@ -86,6 +86,10 @@ change_password_finish(&self, account: &str, state_token: &str, finalization: &s
 - `change_password_finish` returns the new record only if the proof of the current password verifies. State is one-time, bound to the account, TTL 120 s.
 - `Lockouts { login: Option<Lockout>, password_change: Option<Lockout> }` with `Lockout { max_failures, window }`. Default: login off, password change 5 failures / 15 min. Login lockout is opt-in because it can be abused to lock out a victim; it is keyed by identifier, so it leaks nothing about which accounts exist.
 - `ServerSetup` bytes are passed in by the application (`OpaqueServer::new`); `new_setup()` generates fresh ones. Never a global.
+- Unparseable messages do not count as failed proofs for lockout (they are not password guesses), but they do consume the one-time state.
+- The client side is `client::Client` (one registration and one login in flight); the WASM crate and the tests use it. Messages that do not parse are `ClientError::Protocol`; a failed login proof is `ClientError::WrongPassword`.
+- `MemorySessions` and `MemoryAttempts` are correct for one process. `MemorySessions` caps its size so unauthenticated starts cannot exhaust memory.
+- `hmmly_auth_opaque::conformance::{sessions, attempts}` (feature `conformance`) are the checks every store implementation must pass.
 
 ## Errors
 
@@ -105,20 +109,21 @@ One enum, `Error`, with `code() -> &'static str` and `status() -> u16`; `hmmly-a
 | `INVALID_CURRENT_PASSWORD` | 403 | password-change proof failed |
 | `NO_CREDENTIAL` | 404 | account has no OPAQUE record |
 | `LOCKED_OUT` | 429 | too many failures |
-| `INTERNAL` | 500 | store or crypto failure (details never leave the library) |
+| `INTERNAL` | 500 | store or crypto failure; `Debug` shows the detail for your logs, `Display` and clients never do |
 
 ## Security rules baked into the design
 - Algorithm pinned; tokens never choose it. Separate key types for user and service tokens.
 - Fail closed: unknown account, missing version, store error all deny.
 - Secrets are never logged or included in errors. State tokens come from the OS random generator (128 bits).
 - No PII in claims by default: `E` is whatever the application chooses, and the docs recommend identifiers only.
-- Store errors surface as `INTERNAL`; detail goes to the application's own logging through `StoreError`, not to clients.
+- Stores return `Error`; wrap driver errors with `Error::internal(..)`. The detail is visible through `Debug` for the application's logs and never in `Display`, codes or responses.
 
 ## Testing
 - Unit tests for claims (flatten, collision), keys (algorithm pinning, expiry), policy and revocation.
-- A shared conformance suite for each store trait, run against the in-memory stores and available to applications for theirs.
+- A shared conformance suite for the session and attempt stores, run against the in-memory stores and available to applications for theirs (`conformance` feature).
+- A test pins the Argon2 parameters, so a dependency update cannot silently change them.
 - OPAQUE round trips in Rust (client and server) for register, login, wrong password, password change, replayed and expired state, lockout.
 - Fixtures: tokens and records produced by the previous system must verify and log in, run by the consuming application.
 
 ## Out of scope
-Authorization (tiers, features, quotas), routes and HTTP handlers, database code, gateway header trust (applications should use signed assertions, which this library's `Keys` and `Claims<E>` already support), other web frameworks, OAuth/OIDC.
+Authorization (tiers, features, quotas), routes and HTTP handlers (the library ships extractors, not a router), database code, trusting identity headers from a proxy (applications should forward short-lived signed assertions, which `Keys` and `Claims<E>` already support), JavaScript glue beyond the `wasm-bindgen` output, other web frameworks, OAuth/OIDC.
