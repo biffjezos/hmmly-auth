@@ -1,0 +1,18 @@
+[package]
+name         = "hmmly-auth-axum"
+description  = "axum extractors for hmmly-auth"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+publish.workspace      = true
+
+[dependencies]
+hmmly-auth-core = { workspace = true }
+axum            = { workspace = true, features = ["json"] }
+serde.workspace = true
+
+[dev-dependencies]
+tokio.workspace        = true
+axum                   = { workspace = true, features = ["json", "tokio"] }
+tower                  = { version = "0.5", features = ["util"] }
+serde_json.workspace   = true
