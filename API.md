@@ -154,6 +154,31 @@ Each release publishes the built files together with `SHA256SUMS` (sha256 of eve
 - **What this does and does not protect.** Hashes and reproducible builds show that the files in a release are the ones the source produces, and catch tampering with the files or their hosting. They do NOT protect a user from a server that is compromised at the moment it serves the page, because that server can serve HTML naming different hashes. Only hashes that outsiders publish and compare, or a native or signed client, address that.
 - Minimum supported Rust version: 1.88 (0.2.0 and earlier declared 1.85, which the dependencies never allowed). `cargo deny check` (advisories, licenses, sources) runs in CI; its two ignored advisories, with the reasons, are in `deny.toml`.
 
+## Throttling (`Throttle`, `Admitted`)
+
+Soft rate limits: over a limit the caller gets `429` with `Retry-After` and is admitted again when the window ends. Nothing locks an account for good, and only failed proofs count against an account, so a stranger who knows an identifier cannot lock its owner out.
+
+```rust
+let limits = Limits {
+    per_ip:      Some(Limit { max: 30, window: Duration::from_secs(60) }),    // requests per client IP (IPv6 by /64)
+    global:      Some(Limit { max: 600, window: Duration::from_secs(60) }),   // requests over all clients
+    per_account: Some(Limit { max: 5,  window: Duration::from_secs(900) }),   // FAILED proofs per account/identifier
+};
+let throttle = Arc::new(Throttle::new(MemoryAttempts::default(), limits, TrustedProxies::hops(1)));
+
+async fn login_start(_: Admitted<MemoryAttempts>, /* ... */) { /* per-IP and global are counted before the handler runs */ }
+
+// in the handler, once the account is known:
+throttle.check_account(&identifier_hex).await?.into_result()?;    // Decision -> Error::RateLimited (429)
+// after the proof:
+throttle.record_failure(&identifier_hex).await?;   // or record_success(..) to clear
+```
+- `Admitted<A>` needs `Arc<Throttle<A>>` in state and the server started with `into_make_service_with_connect_info::<SocketAddr>()`; without connection info all requests share one bucket (it limits too much, never too little). Rejections carry `Retry-After` (whole seconds, at least 1). A refused request is not counted, so being refused does not extend the wait.
+- **Client address.** `TrustedProxies::none()` (the default) uses the socket address and ignores `X-Forwarded-For` entirely. `TrustedProxies::hops(n)` takes the `n`-th entry from the RIGHT of `X-Forwarded-For`: each trusted proxy appends the address it received the request from, so entries further left are client-supplied and ignored. Set `n` to the real number of proxies and make sure the service is reachable only through them, otherwise a client can forge the header. Too few entries or an unparseable entry falls back to the socket address.
+- Unknown identifiers are counted exactly like known ones, so the limits reveal nothing about which accounts exist. Keys are `ip:<addr>`, `global` and `acct:<account>`; if the store is shared with OPAQUE lockouts (`login:`, `pw:`) the names do not collide.
+- `AttemptStore` (count, fail, clear and the optional `retry_after`) now lives in `hmmly-auth-core`; `hmmly_auth_opaque::AttemptStore` and `MemoryAttempts` remain as re-exports. A store that cannot report the remaining window may keep the default `retry_after`; callers then wait the full window. `MemoryAttempts` caps its size (new keys are refused at the cap).
+- Checks and increments are not atomic across processes: with several replicas the limits are approximate unless the store makes `fail` atomic. Counting every request in a shared database is a write per request; one replica with the in-memory store is fine until you need more.
+
 ## Error codes
 
 | Code | Status | Meaning |
@@ -170,7 +195,8 @@ Each release publishes the built files together with `SHA256SUMS` (sha256 of eve
 | `INVALID_CREDENTIALS` | 401 | login proof failed |
 | `INVALID_CURRENT_PASSWORD` | 403 | password-change proof failed |
 | `NO_CREDENTIAL` | 404 | account has no OPAQUE record |
-| `LOCKED_OUT` | 429 | too many failures |
+| `LOCKED_OUT` | 429 | too many failures (opt-in OPAQUE lockout) |
+| `RATE_LIMITED` | 429 | over a `Throttle` limit; `Retry-After` header |
 | `INTERNAL` | 500 | store or crypto failure; log it with `{:?}`, never send it |
 
 ## Compatibility contracts

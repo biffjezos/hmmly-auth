@@ -20,9 +20,11 @@ mod server;
 mod store;
 
 #[cfg(feature = "server")]
+pub use hmmly_auth_core::{AttemptStore, MemoryAttempts};
+#[cfg(feature = "server")]
 pub use {
     identifier::{HmacPepper, Identifier, IdentifierDeriver},
-    memory::{MemoryAttempts, MemorySessions},
+    memory::MemorySessions,
     server::{LoginChallenge, OpaqueServer, PasswordChallenge, new_setup},
-    store::{AttemptStore, Credential, CredentialStore, Lockout, Lockouts, SessionStore},
+    store::{Credential, CredentialStore, Lockout, Lockouts, SessionStore},
 };

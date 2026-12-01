@@ -34,16 +34,6 @@ pub trait SessionStore: Send + Sync {
     fn take(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
 }
 
-/// Counts failed proofs per key within a window.
-pub trait AttemptStore: Send + Sync {
-    /// Failures in the active window (0 if none or expired).
-    fn count(&self, key: &str) -> impl Future<Output = Result<u32, Error>> + Send;
-    /// Record a failure; starts a new window of length `window` if none is active.
-    fn fail(&self, key: &str, window: Duration) -> impl Future<Output = Result<(), Error>> + Send;
-    /// Forget the key (after a success).
-    fn clear(&self, key: &str) -> impl Future<Output = Result<(), Error>> + Send;
-}
-
 /// Lock a key out after `max_failures` failed proofs within `window`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lockout {

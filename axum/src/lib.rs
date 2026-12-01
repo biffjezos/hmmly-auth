@@ -3,18 +3,27 @@
 //!
 //! The extractors read verify-only keys from your state through [`FromRef`]: `Arc<Verifier<User>>`
 //! (and `Arc<A::Versions>` for revocation) for [`Auth`], `Arc<Verifier<Service>>` for [`ServiceAuth`],
-//! `Arc<AssertionVerifier>` for [`Asserted`]. None of them can sign.
+//! `Arc<AssertionVerifier>` for [`Asserted`]. None of them can sign. [`Admitted`] reads an `Arc<Throttle<A>>`
+//! and needs the server to be started with `into_make_service_with_connect_info::<SocketAddr>()`.
 
-use std::{marker::PhantomData, sync::Arc};
+use std::{
+    marker::PhantomData,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
 
 use axum::{
-    extract::{FromRef, FromRequestParts},
-    http::{HeaderName, StatusCode, header::AUTHORIZATION, request::Parts},
+    extract::{ConnectInfo, FromRef, FromRequestParts},
+    http::{
+        HeaderName, HeaderValue, StatusCode,
+        header::{AUTHORIZATION, RETRY_AFTER},
+        request::Parts,
+    },
     response::{IntoResponse, Json, Response},
 };
 use hmmly_auth_core::{
-    App, AssertionVerifier, Claims, Error, Policy, Service, ServiceClaims, User, Verifier, authenticate, authorize,
-    bearer,
+    App, AssertionVerifier, AttemptStore, Claims, Decision, Error, Policy, Service, ServiceClaims, Throttle, User,
+    Verifier, authenticate, authorize, bearer,
 };
 use serde::Serialize;
 
@@ -23,6 +32,9 @@ pub const SERVICE_TOKEN_HEADER: HeaderName = HeaderName::from_static("x-service-
 
 /// Header that carries an identity assertion from the gateway.
 pub const ASSERTION_HEADER: HeaderName = HeaderName::from_static("x-hmmly-assertion");
+
+/// The header a trusted proxy appends the client address to.
+const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
 /// Rejection of an extractor: the library [`Error`], answered as its status and `{ "code": ... }`.
 /// Wrap or map it to give clients your own messages.
@@ -37,7 +49,11 @@ struct Body {
 impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(Body { code: self.0.code() })).into_response()
+        let mut response = (status, Json(Body { code: self.0.code() })).into_response();
+        if let Error::RateLimited { retry_after_secs } = self.0 {
+            response.headers_mut().insert(RETRY_AFTER, HeaderValue::from(retry_after_secs));
+        }
+        response
     }
 }
 
@@ -128,5 +144,36 @@ where
             .into_claims();
         authorize::<A, P>(&claims).map_err(Rejection)?;
         Ok(Self { claims, policy: PhantomData })
+    }
+}
+
+/// Counts the request against the per-IP and global limits of the `Throttle<A>` in state, and answers 429 with
+/// `Retry-After` when one is exhausted. The client address comes from the connecting socket, or from
+/// `X-Forwarded-For` as far as the throttle's [`TrustedProxies`](hmmly_auth_core::TrustedProxies) allow. Without
+/// connection info (the server was not started with `into_make_service_with_connect_info`) all requests share one
+/// bucket: it limits too much rather than too little.
+///
+/// Per-account limits need the account, which only the handler knows: call `throttle.check_account(..)`,
+/// `record_failure(..)` and `record_success(..)` yourself around the proof.
+pub struct Admitted<A>(PhantomData<fn() -> A>);
+
+impl<S, A> FromRequestParts<S> for Admitted<A>
+where
+    S: Send + Sync,
+    A: AttemptStore + 'static,
+    Arc<Throttle<A>>: FromRef<S>,
+{
+    type Rejection = Rejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Rejection> {
+        let throttle = Arc::<Throttle<A>>::from_ref(state);
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |ConnectInfo(address)| address.ip());
+        let forwarded = parts.headers.get(FORWARDED_FOR).and_then(|value| value.to_str().ok());
+        let ip = throttle.proxies().client_ip(peer, forwarded);
+        throttle.admit(ip).await.and_then(Decision::into_result).map_err(Rejection)?;
+        Ok(Self(PhantomData))
     }
 }

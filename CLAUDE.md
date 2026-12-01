@@ -34,7 +34,7 @@ See `ARCHITECTURE.md` for the design and the stable error codes.
 - Change requests arrive as GitHub issues. This repo is public: never put secrets, peppers, real emails or user data in code, tests, issues or commits.
 
 ## Working rules
-- `cargo fmt`, `cargo clippy`, `cargo test --workspace` must pass before every commit.
+- `cargo fmt`, `cargo clippy`, `cargo test --workspace`, a plain `cargo build --workspace --locked` (dev-dependencies hide missing features) and `cargo doc` must pass before every commit.
 - Every session and attempt store implementation must pass `hmmly_auth_opaque::conformance`.
 - Before a release also run `cargo deny check` and `scripts/release-assets.sh`; the minimum supported Rust version is tested with `cargo +1.88.0 check --workspace --locked`. An ignored advisory needs a written reason in `deny.toml`.
 - The wasm crate must keep building via `scripts/build-wasm.sh`, and `scripts/test-wasm.sh` (Node smoke test) must pass. Watch its size (about 130 KB at 0.1.1); a dependency or feature that grows it needs a reason.

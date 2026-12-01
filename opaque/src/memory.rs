@@ -1,18 +1,15 @@
-//! In-memory stores. Correct for a single process; use a shared backend for several replicas.
+//! In-memory session store. Correct for a single process; use a shared backend for several replicas.
+//! (The in-memory attempt counters, `MemoryAttempts`, live in `hmmly-auth-core`.)
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
-use hmmly_auth_core::Error;
+use hmmly_auth_core::{Error, lock};
 
-use crate::{AttemptStore, SessionStore};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use crate::SessionStore;
 
 /// One-time session state with expiry and a size cap, so unauthenticated starts cannot grow memory without bound.
 #[derive(Debug)]
@@ -50,29 +47,5 @@ impl SessionStore for MemorySessions {
     async fn take(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         let taken = lock(&self.entries).remove(key);
         Ok(taken.filter(|(_, expires)| *expires > Instant::now()).map(|(value, _)| value))
-    }
-}
-
-/// Failure counters with a window per key.
-#[derive(Debug, Default)]
-pub struct MemoryAttempts(Mutex<HashMap<String, (u32, Instant)>>);
-
-impl AttemptStore for MemoryAttempts {
-    async fn count(&self, key: &str) -> Result<u32, Error> {
-        let now = Instant::now();
-        Ok(lock(&self.0).get(key).filter(|(_, ends)| *ends > now).map_or(0, |(n, _)| *n))
-    }
-
-    async fn fail(&self, key: &str, window: Duration) -> Result<(), Error> {
-        let now = Instant::now();
-        let mut counters = lock(&self.0);
-        counters.retain(|_, (_, ends)| *ends > now);
-        counters.entry(key.to_owned()).or_insert((0, now + window)).0 += 1;
-        Ok(())
-    }
-
-    async fn clear(&self, key: &str) -> Result<(), Error> {
-        lock(&self.0).remove(key);
-        Ok(())
     }
 }

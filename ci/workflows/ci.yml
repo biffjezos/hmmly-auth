@@ -16,8 +16,11 @@ jobs:
         with: { persist-credentials: false }
       # rust-toolchain.toml pins the compiler; rustup installs it on first use.
       - run: cargo fmt --all --check
+      # Plain build of every crate: dev-dependencies (used by --all-targets) can switch on features a consumer would not get.
+      - run: cargo build --workspace --locked
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
   msrv:
     runs-on: ubuntu-latest

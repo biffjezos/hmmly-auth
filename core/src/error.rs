@@ -31,6 +31,11 @@ pub enum Error {
     LoginSessionExpired,
     /// The login proof failed.
     InvalidCredentials,
+    /// Over a rate limit; wait `retry_after_secs` before trying again.
+    RateLimited {
+        /// Whole seconds to wait (at least 1).
+        retry_after_secs: u64,
+    },
     /// The proof of the current password failed during a password change.
     InvalidCurrentPassword,
     /// The account has no OPAQUE record.
@@ -66,6 +71,7 @@ impl Error {
             Self::InvalidCurrentPassword => "INVALID_CURRENT_PASSWORD",
             Self::NoCredential => "NO_CREDENTIAL",
             Self::LockedOut => "LOCKED_OUT",
+            Self::RateLimited { .. } => "RATE_LIMITED",
             Self::Internal(_) => "INTERNAL",
         }
     }
@@ -85,7 +91,7 @@ impl Error {
             Self::NotServiceToken | Self::Denied(_) | Self::InvalidCurrentPassword => 403,
             Self::Malformed(_) | Self::LoginSessionExpired => 400,
             Self::NoCredential => 404,
-            Self::LockedOut => 429,
+            Self::LockedOut | Self::RateLimited { .. } => 429,
             Self::Internal(_) => 500,
         }
     }

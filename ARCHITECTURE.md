@@ -6,9 +6,9 @@ hmmly-auth does identity mechanics and nothing else. Everything application-spec
 
 | Crate | Contents | Depends on |
 |---|---|---|
-| `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Assertion<E>`, `Keys`, `Signer`, `Verifier`, `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate` | serde, jsonwebtoken, ring |
+| `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Assertion<E>`, `Keys`, `Signer`, `Verifier`, `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate`, `AttemptStore`, `Throttle` | serde, jsonwebtoken, ring |
 | `hmmly-auth-opaque` | `DefaultCs`, wire (base64) helpers, `client::Client`; with `server`: `Identifier`, `HmacPepper`, `OpaqueServer`, store traits, in-memory stores; with `conformance`: store checks | opaque-ke, sha2, base64; `server` adds core, hmac, hex |
-| `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `Asserted<A, P>`, `Rejection` | core, axum |
+| `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `Asserted<A, P>`, `Admitted<A>`, `Rejection` | core, axum |
 | `hmmly-auth-wasm` | `wasm-bindgen` wrapper around `client::Client`; optional `panic-hook` feature | opaque without `server` |
 
 No crate depends on a database or on tokio at runtime, and none reads the environment. The browser build pulls in only the cipher suite and the client.
@@ -99,6 +99,10 @@ change_password_finish(&self, account: &str, state_token: &str, finalization: &s
 - The client side is `client::Client` (one registration and one login in flight); the WASM crate and the tests use it. Registration needs a `PasswordPolicy` (minimum length in Unicode scalar values as typed, optional maximum; client-side only, never normalized) and checks the new password at both steps. The browser build adds an optional denylist callback; no network lookups. Messages that do not parse are `ClientError::Protocol`; a failed login proof is `ClientError::WrongPassword`.
 - `MemorySessions` and `MemoryAttempts` are correct for one process. `MemorySessions` caps its size so unauthenticated starts cannot exhaust memory.
 - `hmmly_auth_opaque::conformance::{sessions, attempts}` (feature `conformance`) are the checks every store implementation must pass.
+
+## Throttling
+
+`Throttle<A: AttemptStore>` applies soft limits per client IP, per account and globally over the same counter store the OPAQUE lockouts use (`AttemptStore`, in core). It never locks an account permanently: over a limit the caller waits (`Retry-After`) and is admitted when the window ends. A refused request is not counted, so being refused does not extend the wait; only failed proofs count against an account, and unknown identifiers are counted like known ones. The client address is the socket address unless `TrustedProxies::hops(n)` says `n` proxies sit in front, in which case it is the `n`-th `X-Forwarded-For` entry from the right (entries further left are client-supplied); IPv6 is grouped by /64. Checks and increments are not atomic across processes, so several replicas make the limits approximate. The OPAQUE `Lockouts` remain separate and opt-in; folding them into `Throttle` is a possible later simplification.
 
 ## Errors
 

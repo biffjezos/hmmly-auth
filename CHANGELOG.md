@@ -2,6 +2,18 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.3.1
+
+Throttling. Additive; the one move keeps the old paths working.
+
+Added
+- `Throttle<A>` with `Limits` (per IP, global, per account), `Limit`, `Decision`, `TrustedProxies` (`none()` by default, `hops(n)`): soft limits, 429 with `Retry-After`, IPv6 grouped by /64, refused requests not counted, only failed proofs count against an account, unknown identifiers treated like known ones.
+- axum `Admitted<A>` extractor and the `Retry-After` header on rate-limit rejections; `Error::RateLimited { retry_after_secs }` (`RATE_LIMITED`, 429).
+- `AttemptStore::retry_after` (optional, defaulted); `MemoryAttempts` now caps its size.
+
+Changed
+- `AttemptStore` and `MemoryAttempts` moved to `hmmly-auth-core`; `hmmly_auth_opaque::{AttemptStore, MemoryAttempts}` re-export them, so existing paths and implementations keep working.
+
 ## 0.3.0
 
 Password policy (client side). Breaking for the browser client by one added call.
