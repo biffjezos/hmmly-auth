@@ -3,9 +3,9 @@
 What a consumer needs. Pin a tag:
 
 ```toml
-hmmly-auth-core   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.1.0" }
-hmmly-auth-opaque = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.1.0" }
-hmmly-auth-axum   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.1.0" }
+hmmly-auth-core   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
+hmmly-auth-opaque = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
+hmmly-auth-axum   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
 ```
 `hmmly-auth-opaque` has features `server` (default), `conformance`. Use `default-features = false` for the client only.
 
@@ -20,6 +20,53 @@ let back: Claims<MyExt> = user_keys.verify_user(&token)?; // signature + expiry,
 - `UserKeys::hs256(secret: &[u8])`, `ServiceKeys::hs256(secret)`: separate types, so a user token never verifies as a service token. Secrets are yours to supply; the library reads no environment.
 - Service tokens: `ServiceClaims::new(name, ttl)`, `service_keys.issue(&claims)`, `service_keys.verify_service(token)` (also requires `role == "service"`).
 - `bearer(header_value) -> &str` strips an optional `Bearer ` prefix.
+- `Keys` (above) is the simple setup: one shared HS256 secret that signs and verifies. For Ed25519, key ids, rotation and services that must not be able to sign, use `Signer` and `Verifier` (next section). Everything in this section keeps working.
+
+## Signing and verifying with separate keys (`Signer`, `Verifier`)
+
+A `Signer<K>` issues tokens; a `Verifier<K>` only verifies and has no `issue` method (a compile-fail doctest guards that). `K` is `User`, `Service` or `Forwarded` (assertions).
+
+```rust
+let (private, public) = generate_ed25519()?;                     // pkcs8 private key, 32-byte public key
+let signer = Signer::<User>::ed25519(&private, "k1")?.issuer("authority").audience("api");   // kid, iss and aud are written into every token
+let token  = signer.issue(&claims)?;
+
+let verifier = Verifier::<User>::new()
+    .with_ed25519("k1", &public)?                                // key set: kid -> (algorithm, key)
+    .expect_issuer("authority").expect_audience("api");
+let claims: Claims<MyExt> = verifier.verify_user(&token)?;
+```
+- The algorithm is fixed by the key-set entry, never read from the token: a token whose header names another algorithm is refused (so an HS256 token "signed" with a public key is useless). The key is chosen by the token's `kid`; an unknown `kid` is refused.
+- `Signer::hs256(secret)` and `Verifier::with_hs256(secret)` are the legacy shared-secret entry (no `kid`; it matches tokens that carry none, such as every token from 0.1). `signer.verifier()` gives the verify-only counterpart of a signer.
+- `.leeway(Duration)` changes the clock leeway (default 60 s for user and service tokens, as in 0.1; 5 s for assertions).
+- Extensions may not use `iss` or `aud` as field names (like `sub`, `role`, `tv`, `iat`, `exp`).
+
+### Rolling out new keys without logging anyone out
+1. Give the verifiers the new public key next to the old secret: `Verifier::new().with_ed25519("k1", &public)?.with_hs256(&old_secret)?`. Tokens without a `kid` match the HS256 entry, tokens with `kid: k1` the Ed25519 key.
+2. Switch the issuers to `Signer::ed25519`.
+3. After the longest token lifetime, drop `.with_hs256(..)`.
+4. To rotate an Ed25519 key later, add the new public key under a new `kid` (both verify), switch the signer, then remove the old `kid`.
+5. To start requiring `iss`/`aud`: add `.expect_issuer(..)`/`.expect_audience(..)` and `.accept_unscoped_until(deadline)`; until the deadline tokens with no `iss`/`aud` are still accepted, tokens with a wrong one never are.
+
+### Per-service keys
+Give each service its own key: `Signer::<Service>::ed25519(&private, "gateway")`. The key id is the service name, and `issue` refuses any `sub` other than it. A `Verifier<Service>` holding the public keys also refuses a token whose `sub` differs from the `kid` it was signed with, so a service that holds only its own key cannot mint a token claiming to be another. A token with no `kid` (the legacy shared secret) keeps any `sub`.
+
+## Identity assertions (`Assertion`, `AssertionSigner`, `AssertionVerifier`)
+
+A gateway that has already verified a user token can forward the identity to a service as a short-lived, signed assertion, instead of the service trusting plain headers.
+
+```rust
+// gateway: after verifying the user token
+let assertion = Assertion::from_claims(claims, "users-service", Duration::from_secs(30));   // ttl is capped at MAX_ASSERTION_TTL (30 s)
+let token = gateway_signer.issue(&assertion)?;       // AssertionSigner = Signer<Forwarded>; send in header `x-hmmly-assertion`
+
+// service: public keys only, and its own audience (mandatory: without one every assertion is refused)
+let verifier = AssertionVerifier::new().with_ed25519("gw1", &gateway_public)?.expect_issuer("gateway").expect_audience("users-service");
+let assertion: Assertion<MyExt> = verifier.verify_assertion(&token)?;   // .into_claims() gives ordinary Claims for your Policy
+```
+- Assertions have their own token type (`typ: hmmly-assertion+jwt`): assertion verifiers refuse anything else, and user and service verifiers refuse assertions, even when the same key and issuer are used by mistake.
+- The audience is the one service the assertion is for. The unscoped migration window never applies to assertions.
+- The service does not look up revocation: the gateway did, and the 30 s lifetime (5 s leeway) bounds how long a revocation can lag. There is no replay store; the lifetime is the only limit.
 
 ## Authentication and policy
 
@@ -41,11 +88,12 @@ let claims = authenticate::<Mine, Admin>(&user_keys, &versions, token).await?;
 
 ## axum (`hmmly-auth-axum`)
 
-State must provide, via `FromRef`: `Arc<UserKeys>`, `Arc<ServiceKeys>` (if you use `ServiceAuth`), `Arc<Mine::Versions>`.
+State must provide, via `FromRef`, only verify-only keys: `Arc<Verifier<User>>` and `Arc<Mine::Versions>` for `Auth`; `Arc<Verifier<Service>>` for `ServiceAuth`; `Arc<AssertionVerifier>` for `Asserted`. (A `Keys` setup passes `Arc::new(keys.verifier().clone())`.)
 
 ```rust
-async fn me(Auth { claims, .. }: Auth<Mine, Any>) -> String { claims.sub }
-async fn internal(ServiceAuth(service): ServiceAuth) -> String { service.sub }   // header `x-service-token`
+async fn me(Auth { claims, .. }: Auth<Mine, Any>) -> String { claims.sub }                  // `Authorization: Bearer`, revocation checked
+async fn internal(ServiceAuth(service): ServiceAuth) -> String { service.sub }              // header `x-service-token`
+async fn behind_gateway(Asserted { claims, .. }: Asserted<Mine, Any>) -> String { claims.sub }   // header `x-hmmly-assertion`, no revocation lookup
 ```
 Rejections are `Rejection(Error)`: status from `Error::status()`, body `{ "code": "<CODE>" }`. Map `rejection.0` yourself for custom messages.
 
@@ -91,6 +139,7 @@ Exports: `init()`, `register_start(password: Uint8Array) -> string`, `register_f
 | `TOKEN_REVOKED` | 401 | version mismatch or account gone |
 | `NO_SERVICE_TOKEN` / `SERVICE_TOKEN_INVALID` | 401 | missing / invalid service token |
 | `NOT_SERVICE_TOKEN` | 403 | valid token without role `service` |
+| `NO_ASSERTION` / `ASSERTION_INVALID` | 401 | missing / invalid, expired, wrong-audience or wrong-type assertion |
 | your `Denied(code)` | 403 | policy refusal |
 | `MALFORMED_MESSAGE` | 400 | message did not parse; `Error::field()` names it (`registrationRequest`, `registrationUpload`, `credentialRequest`, `credentialFinalization`) |
 | `LOGIN_SESSION_EXPIRED` | 400 | unknown, used, expired or wrong-flow state token (also: state belongs to another account) |
@@ -102,7 +151,7 @@ Exports: `init()`, `register_start(password: Uint8Array) -> string`, `register_f
 
 ## Compatibility contracts
 
-- Claim names `sub`, `role`, `tv`, `iat`, `exp`; extension fields are flattened next to them.
+- Claim names `sub`, `role`, `tv`, `iat`, `exp` (and `iss`, `aud` when scoped); extension fields are flattened next to them. `Error` is `#[non_exhaustive]`: add a wildcard arm when matching.
 - Cipher suite: Ristretto255, `TripleDh<Ristretto255, Sha512>`, `Argon2<'static>` default parameters (19 MiB, 2 passes, 1 lane); `opaque-ke` pinned exactly (`=4.1.0-pre.1`; a caret range would let a consumer without a lockfile float to a newer pre-release). Existing records and clients stay valid only while these stay fixed.
 - The OPAQUE credential identifier is the bytes of the `Identifier`; for `HmacPepper` the lowercase hex of HMAC-SHA256.
 - `ServerLoginParameters::default()` (no context string, no custom identifiers).

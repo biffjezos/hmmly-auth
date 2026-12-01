@@ -2,6 +2,22 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.2.0
+
+Security hardening. Core is additive (every 0.1 call still works, and the 0.1 tests pass unchanged); the breaking points are listed below.
+
+Added
+- `Signer<K>` / `Verifier<K>` / `Verify<K>` for `K` in `User`, `Service`, `Forwarded`: HS256 or Ed25519 (`generate_ed25519`), key ids, key sets with a per-entry algorithm (the algorithm is never taken from the token), rotation, verify-only keys that cannot issue, and a legacy `kid`-less HS256 entry so rollouts do not log anyone out.
+- `iss` / `aud`: stamped by the signer, enforced by the verifier (`expect_issuer`, `expect_audience`), with `accept_unscoped_until(deadline)` for a migration window.
+- Per-service keys: a service signer may only name itself as `sub`, and a `Verifier<Service>` refuses a token whose `sub` differs from its `kid`.
+- Identity assertions: `Assertion<E>`, `AssertionSigner`, `AssertionVerifier`, `MAX_ASSERTION_TTL` (30 s), their own token type, mandatory audience, 5 s leeway; axum `Asserted<A, P>` (header `x-hmmly-assertion`, no revocation lookup).
+- `Verifier::leeway`, `authorize`, `Error::NoAssertion` / `Error::AssertionInvalid`.
+
+Breaking
+- axum: `Auth` and `ServiceAuth` read `Arc<Verifier<User>>` / `Arc<Verifier<Service>>` from state instead of `Arc<UserKeys>` / `Arc<ServiceKeys>`, so services need no signing key. With `Keys`: `Arc::new(keys.verifier().clone())`.
+- `Error` is `#[non_exhaustive]`.
+- `iss` and `aud` are reserved claim names for extensions.
+
 ## 0.1.1
 
 No API or wire-format change.

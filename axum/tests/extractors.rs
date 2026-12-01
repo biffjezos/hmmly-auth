@@ -9,9 +9,10 @@ use axum::{
     http::{Request, StatusCode},
     routing::get,
 };
-use hmmly_auth_axum::{Auth, ServiceAuth};
+use hmmly_auth_axum::{Asserted, Auth, ServiceAuth};
 use hmmly_auth_core::{
-    Any, App, Claims, Denied, Error, Policy, ServiceClaims, ServiceKeys, TokenVersionStore, UserKeys,
+    Any, App, Assertion, AssertionSigner, AssertionVerifier, Claims, Denied, Error, Policy, Service, ServiceClaims,
+    ServiceKeys, Signer, TokenVersionStore, User, UserKeys, Verifier, generate_ed25519,
 };
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -46,16 +47,26 @@ struct State {
     user: Arc<UserKeys>,
     service: Arc<ServiceKeys>,
     versions: Arc<Versions>,
+    // What services hold: verify-only. The signers above and `gateway` stay with the issuers.
+    user_verifier: Arc<Verifier<User>>,
+    service_verifier: Arc<Verifier<Service>>,
+    assertion_verifier: Arc<AssertionVerifier>,
+    gateway: Arc<AssertionSigner>,
 }
 
-impl FromRef<State> for Arc<UserKeys> {
+impl FromRef<State> for Arc<Verifier<User>> {
     fn from_ref(s: &State) -> Self {
-        s.user.clone()
+        s.user_verifier.clone()
     }
 }
-impl FromRef<State> for Arc<ServiceKeys> {
+impl FromRef<State> for Arc<Verifier<Service>> {
     fn from_ref(s: &State) -> Self {
-        s.service.clone()
+        s.service_verifier.clone()
+    }
+}
+impl FromRef<State> for Arc<AssertionVerifier> {
+    fn from_ref(s: &State) -> Self {
+        s.assertion_verifier.clone()
     }
 }
 impl FromRef<State> for Arc<Versions> {
@@ -65,10 +76,23 @@ impl FromRef<State> for Arc<Versions> {
 }
 
 fn state() -> State {
+    let user = UserKeys::hs256(b"user-secret-user-secret-user-sec");
+    let service = ServiceKeys::hs256(b"service-secret-service-secret-1");
+    let (private, public) = generate_ed25519().unwrap();
+    let gateway = AssertionSigner::ed25519(&private, "gw1").unwrap().issuer("gateway");
+    let assertion_verifier = AssertionVerifier::new()
+        .with_ed25519("gw1", &public)
+        .unwrap()
+        .expect_issuer("gateway")
+        .expect_audience("users");
     State {
-        user: Arc::new(UserKeys::hs256(b"user-secret-user-secret-user-sec")),
-        service: Arc::new(ServiceKeys::hs256(b"service-secret-service-secret-1")),
+        user_verifier: Arc::new(user.verifier().clone()),
+        service_verifier: Arc::new(service.verifier().clone()),
+        user: Arc::new(user),
+        service: Arc::new(service),
         versions: Arc::new(Versions(HashMap::from([("u1".into(), 1), ("a1".into(), 0)]))),
+        assertion_verifier: Arc::new(assertion_verifier),
+        gateway: Arc::new(gateway),
     }
 }
 
@@ -77,7 +101,14 @@ fn app(state: &State) -> Router {
         .route("/me", get(|Auth { claims, .. }: Auth<Demo, Any>| async move { claims.sub }))
         .route("/admin", get(|_: Auth<Demo, Admin>| async { "ok" }))
         .route("/internal", get(|ServiceAuth(claims): ServiceAuth| async move { claims.sub }))
+        .route("/asserted", get(|Asserted { claims, .. }: Asserted<Demo, Any>| async move { claims.sub }))
+        .route("/asserted-admin", get(|_: Asserted<Demo, Admin>| async { "ok" }))
         .with_state(state.clone())
+}
+
+fn assertion(state: &State, sub: &str, role: &str, tv: u32, audience: &str) -> String {
+    let claims = Claims::new(sub, role, Some(tv), Duration::from_secs(60), Ext { tier: "regular".into() });
+    state.gateway.issue(&Assertion::from_claims(claims, audience, Duration::from_secs(30))).unwrap()
 }
 
 fn user_token(state: &State, sub: &str, role: &str, tv: u32) -> String {
@@ -147,5 +178,65 @@ async fn service_tokens_are_separate_from_user_tokens() {
     assert_eq!(
         call(&app, "/me", Some(("authorization", format!("Bearer {service}")))).await.0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn assertions_are_verified_without_a_revocation_lookup_and_refuse_everything_else() {
+    let state = state();
+    let app = app(&state);
+    let header = |t: String| Some(("x-hmmly-assertion", t));
+
+    assert_eq!(call(&app, "/asserted", None).await, (StatusCode::UNAUTHORIZED, r#"{"code":"NO_ASSERTION"}"#.into()));
+    assert_eq!(
+        call(&app, "/asserted", header(assertion(&state, "u1", "user", 1, "users"))).await,
+        (StatusCode::OK, "u1".into())
+    );
+
+    // The store says u1 is at version 1; an assertion carrying version 0 is still honoured, because the
+    // gateway already did the revocation check and the short lifetime bounds the lag.
+    assert_eq!(call(&app, "/asserted", header(assertion(&state, "u1", "user", 0, "users"))).await.0, StatusCode::OK);
+
+    // Wrong audience, a user token, a service token, and junk are all refused as invalid assertions.
+    let invalid = (StatusCode::UNAUTHORIZED, r#"{"code":"ASSERTION_INVALID"}"#.to_string());
+    assert_eq!(call(&app, "/asserted", header(assertion(&state, "u1", "user", 1, "location"))).await, invalid);
+    assert_eq!(call(&app, "/asserted", header(user_token(&state, "u1", "user", 1))).await, invalid);
+    let service = state.service.issue(&ServiceClaims::new("gateway", Duration::from_secs(60))).unwrap();
+    assert_eq!(call(&app, "/asserted", header(service)).await, invalid);
+    assert_eq!(call(&app, "/asserted", header("junk".into())).await, invalid);
+
+    // An assertion is not a user token either.
+    let bearer = Some(("authorization", format!("Bearer {}", assertion(&state, "u1", "user", 1, "users"))));
+    assert_eq!(call(&app, "/me", bearer).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn assertions_go_through_the_same_policies() {
+    let state = state();
+    let app = app(&state);
+    let header = |t: String| Some(("x-hmmly-assertion", t));
+    assert_eq!(
+        call(&app, "/asserted-admin", header(assertion(&state, "u1", "user", 1, "users"))).await,
+        (StatusCode::FORBIDDEN, r#"{"code":"ADMIN_REQUIRED"}"#.into())
+    );
+    assert_eq!(
+        call(&app, "/asserted-admin", header(assertion(&state, "a1", "admin", 0, "users"))).await,
+        (StatusCode::OK, "ok".into())
+    );
+}
+
+#[tokio::test]
+async fn services_work_with_ed25519_keys_and_verify_only_state() {
+    let (private, public) = generate_ed25519().unwrap();
+    let signer = Signer::<User>::ed25519(&private, "k1").unwrap().issuer("authority");
+    let mut state = state();
+    state.user_verifier = Arc::new(Verifier::new().with_ed25519("k1", &public).unwrap().expect_issuer("authority"));
+    let app = app(&state);
+    let token = signer
+        .issue(&Claims::new("u1", "user", Some(1), Duration::from_secs(60), Ext { tier: "regular".into() }))
+        .unwrap();
+    assert_eq!(
+        call(&app, "/me", Some(("authorization", format!("Bearer {token}")))).await,
+        (StatusCode::OK, "u1".into())
     );
 }

@@ -2,7 +2,7 @@
 
 Small, reusable authentication building blocks for Rust (axum) services and WASM clients:
 
-- JWT claims, keys, service tokens and revocation (`hmmly-auth-core`)
+- JWT claims, HS256 and Ed25519 keys with rotation, service tokens, gateway identity assertions and revocation (`hmmly-auth-core`)
 - OPAQUE password-authenticated key exchange: register, login, password change (`hmmly-auth-opaque`)
 - axum extractors (`hmmly-auth-axum`)
 - a browser OPAQUE client (`hmmly-auth-wasm`)
@@ -16,5 +16,5 @@ The library has no database code, no app routes and no user-facing text. Applica
 Depend on a tag, never a branch:
 
 ```toml
-hmmly-auth-core = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.1.0" }
+hmmly-auth-core = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
 ```

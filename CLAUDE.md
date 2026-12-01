@@ -10,9 +10,9 @@ Public repository. This session owns ONLY this library. Never reference or assum
 - Security first. When two designs compete, the one with the smaller attack surface and less data exposure wins.
 
 ## Layout (cargo workspace)
-- `core/`   (`hmmly-auth-core`)   claims, keys, token sign/verify, service tokens, Policy, TokenVersionStore, errors. No HTTP, no OPAQUE.
+- `core/`   (`hmmly-auth-core`)   claims, `Keys`, `Signer`/`Verifier` (HS256, Ed25519, key ids), service tokens, assertions, Policy, TokenVersionStore, errors. No HTTP, no OPAQUE.
 - `opaque/` (`hmmly-auth-opaque`) pinned cipher suite, wire format, shared `client::Client`; with the default `server` feature also identifiers, server flows, stores and in-memory stores; `conformance` feature for store checks.
-- `axum/`   (`hmmly-auth-axum`)   extractors `Auth<A, P>` and `ServiceAuth`. Nothing else.
+- `axum/`   (`hmmly-auth-axum`)   extractors `Auth<A, P>`, `ServiceAuth` and `Asserted<A, P>`. Nothing else.
 - `wasm/`   (`hmmly-auth-wasm`)   `wasm-bindgen` wrapper around `client::Client` (cdylib). The generated JS is the JS API.
 
 See `ARCHITECTURE.md` for the design and the stable error codes.

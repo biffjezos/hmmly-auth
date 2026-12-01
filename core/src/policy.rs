@@ -4,7 +4,7 @@ use std::future::Future;
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Claims, Error, UserKeys};
+use crate::{Claims, Error, User, Verify};
 
 /// Looks up the current token version of an account, for revocation.
 pub trait TokenVersionStore: Send + Sync {
@@ -50,15 +50,20 @@ impl<A: App> Policy<A> for Any {
     }
 }
 
+/// Apply policy `P` to claims that are already verified. Errors carry the policy's code.
+pub fn authorize<A: App, P: Policy<A>>(claims: &Claims<A::Ext>) -> Result<(), Error> {
+    P::check(claims).map_err(|Denied(code)| Error::Denied(code))
+}
+
 /// Verify a user token, apply the policy, then check revocation against the store.
 /// A missing account counts as revoked.
 pub async fn authenticate<A: App, P: Policy<A>>(
-    keys: &UserKeys,
+    keys: &impl Verify<User>,
     versions: &A::Versions,
     token: &str,
 ) -> Result<Claims<A::Ext>, Error> {
-    let claims = keys.verify_user::<A::Ext>(token)?;
-    P::check(&claims).map_err(|Denied(code)| Error::Denied(code))?;
+    let claims: Claims<A::Ext> = keys.verify(token).ok_or(Error::TokenInvalid)?;
+    authorize::<A, P>(&claims)?;
     if P::revocable(&claims) {
         let current = versions.token_version(&claims.sub).await?;
         if current != Some(claims.tv.unwrap_or(0)) {

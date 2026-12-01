@@ -5,6 +5,7 @@ use std::fmt;
 /// Every failure the library can report. Carries a stable [`code`](Error::code) and an HTTP
 /// [`status`](Error::status), never user-facing text; applications map codes to messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// No bearer token was presented.
     NoToken,
@@ -18,6 +19,10 @@ pub enum Error {
     ServiceTokenInvalid,
     /// A valid token whose role is not `service`.
     NotServiceToken,
+    /// No identity assertion was presented.
+    NoAssertion,
+    /// The assertion is invalid, expired, for another audience or of the wrong type.
+    AssertionInvalid,
     /// A policy refused the caller; carries the policy's own stable code.
     Denied(&'static str),
     /// A base64 or OPAQUE message did not parse; carries the field name.
@@ -52,6 +57,8 @@ impl Error {
             Self::NoServiceToken => "NO_SERVICE_TOKEN",
             Self::ServiceTokenInvalid => "SERVICE_TOKEN_INVALID",
             Self::NotServiceToken => "NOT_SERVICE_TOKEN",
+            Self::NoAssertion => "NO_ASSERTION",
+            Self::AssertionInvalid => "ASSERTION_INVALID",
             Self::Denied(code) => code,
             Self::Malformed(_) => "MALFORMED_MESSAGE",
             Self::LoginSessionExpired => "LOGIN_SESSION_EXPIRED",
@@ -72,6 +79,8 @@ impl Error {
             | Self::TokenRevoked
             | Self::NoServiceToken
             | Self::ServiceTokenInvalid
+            | Self::NoAssertion
+            | Self::AssertionInvalid
             | Self::InvalidCredentials => 401,
             Self::NotServiceToken | Self::Denied(_) | Self::InvalidCurrentPassword => 403,
             Self::Malformed(_) | Self::LoginSessionExpired => 400,
