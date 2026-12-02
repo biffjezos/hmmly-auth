@@ -6,7 +6,7 @@ use std::ops::Deref;
 
 use serde::Serialize;
 
-use crate::{Claims, Error, Kind, Service, ServiceClaims, Signer, User, Verifier, Verify};
+use crate::{Claims, Error, Service, ServiceClaims, SharedSecret, Signer, User, Verifier, Verify};
 
 /// Keys for user tokens.
 pub type UserKeys = Keys<User>;
@@ -28,7 +28,7 @@ impl<K> std::fmt::Debug for Keys<K> {
     }
 }
 
-impl<K: Kind> Keys<K> {
+impl<K: SharedSecret> Keys<K> {
     /// HMAC-SHA256 keys from a shared secret handed in by the application.
     #[must_use]
     pub fn hs256(secret: &[u8]) -> Self {
@@ -48,7 +48,7 @@ impl<K: Kind> Keys<K> {
     }
 }
 
-impl<K: Kind> Deref for Keys<K> {
+impl<K: SharedSecret> Deref for Keys<K> {
     type Target = Verifier<K>;
 
     fn deref(&self) -> &Verifier<K> {
@@ -56,7 +56,7 @@ impl<K: Kind> Deref for Keys<K> {
     }
 }
 
-impl<K: Kind> Verify<K> for Keys<K> {
+impl<K: SharedSecret> Verify<K> for Keys<K> {
     fn verify<C: serde::de::DeserializeOwned>(&self, token: &str) -> Option<C> {
         self.verifier.verify(token)
     }

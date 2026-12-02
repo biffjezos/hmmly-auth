@@ -2,15 +2,19 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
 /// Names of the registered claims. An extension type must not reuse them.
-const RESERVED: [&str; 7] = ["sub", "role", "tv", "iat", "exp", "iss", "aud"];
+const RESERVED: [&str; 8] = ["sub", "role", "tv", "iat", "exp", "iss", "aud", "jti"];
 
 /// The longest an [`Assertion`] may live. Longer requests are shortened to this.
 pub const MAX_ASSERTION_TTL: Duration = Duration::from_secs(30);
+
+/// The longest an [`Attestation`] may live: the library's hard ceiling. A verifier can only lower it.
+pub const MAX_ATTESTATION_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// The role a service token must carry.
 pub const SERVICE_ROLE: &str = "service";
@@ -29,17 +33,33 @@ pub struct Claims<E> {
     pub iat: u64,
     /// Expiry, seconds since the epoch.
     pub exp: u64,
+    /// Token id for per-token revocation (see [`new_jti`]). Tokens without one are not checked per token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jti: Option<String>,
     /// Application-defined claims, flattened into the same JSON object.
     #[serde(flatten)]
     pub ext: E,
 }
 
 impl<E> Claims<E> {
-    /// New claims valid for `ttl` from now.
+    /// New claims valid for `ttl` from now, without a token id.
     pub fn new(sub: impl Into<String>, role: impl Into<String>, tv: Option<u32>, ttl: Duration, ext: E) -> Self {
         let iat = now();
-        Self { sub: sub.into(), role: role.into(), tv, iat, exp: iat + ttl.as_secs(), ext }
+        Self { sub: sub.into(), role: role.into(), tv, iat, exp: iat + ttl.as_secs(), jti: None, ext }
     }
+}
+
+/// A new random token id: 128 random bits as 32 lowercase hex characters.
+pub fn new_jti() -> Result<String, Error> {
+    let mut bytes = [0u8; 16];
+    SystemRandom::new().fill(&mut bytes).map_err(Error::internal)?;
+    let digit = |nibble: u8| char::from(b"0123456789abcdef"[usize::from(nibble)]);
+    Ok(bytes.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect())
+}
+
+/// Whether `jti` is a well-formed token id: 32 to 64 lowercase hex characters (at least 128 bits).
+pub(crate) fn valid_jti(jti: &str) -> bool {
+    (32..=64).contains(&jti.len()) && jti.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 impl<E: Serialize> Claims<E> {
@@ -111,11 +131,66 @@ impl<E> Assertion<E> {
     /// The same identity as ordinary claims, so one [`Policy`](crate::Policy) serves both.
     #[must_use]
     pub fn into_claims(self) -> Claims<E> {
-        Claims { sub: self.sub, role: self.role, tv: self.tv, iat: self.iat, exp: self.exp, ext: self.ext }
+        Claims { sub: self.sub, role: self.role, tv: self.tv, iat: self.iat, exp: self.exp, jti: None, ext: self.ext }
     }
 }
 
 impl<E: Serialize> Assertion<E> {
+    pub(crate) fn check_extension(&self) -> Result<(), Error> {
+        check_extension(&self.ext)
+    }
+}
+
+/// A proof, issued by one service for one consumer, that something was checked about a session that has no account
+/// yet. It is not an identity: `sub` is an opaque session id chosen by the issuer. Short-lived (at most
+/// [`MAX_ATTESTATION_TTL`]), single audience, a random `jti` so the consumer can accept it once
+/// ([`consume_attestation`](crate::consume_attestation)), and `iss` equal to the key id it is signed with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attestation<E> {
+    /// Opaque session id chosen by the issuer.
+    pub sub: String,
+    /// The issuing service. Must equal the key id the token is signed with.
+    pub iss: String,
+    /// The one consumer this attestation is meant for.
+    pub aud: String,
+    /// Random token id (see [`new_jti`]); the consumer deny-lists it after first use.
+    pub jti: String,
+    /// Issued-at, seconds since the epoch.
+    pub iat: u64,
+    /// Expiry, seconds since the epoch.
+    pub exp: u64,
+    /// Application-defined claims, flattened into the same JSON object.
+    #[serde(flatten)]
+    pub ext: E,
+}
+
+impl<E> Attestation<E> {
+    /// An attestation by `issuer` for `audience`, valid for `ttl` from now, with a fresh random `jti`.
+    /// Fails if `ttl` is zero or longer than [`MAX_ATTESTATION_TTL`] (the verifier would refuse it).
+    pub fn new(
+        issuer: impl Into<String>,
+        sub: impl Into<String>,
+        audience: impl Into<String>,
+        ttl: Duration,
+        ext: E,
+    ) -> Result<Self, Error> {
+        if ttl.is_zero() || ttl > MAX_ATTESTATION_TTL {
+            return Err(Error::internal("an attestation lives from 1 second up to the library maximum"));
+        }
+        let iat = now();
+        Ok(Self {
+            sub: sub.into(),
+            iss: issuer.into(),
+            aud: audience.into(),
+            jti: new_jti()?,
+            iat,
+            exp: iat + ttl.as_secs(),
+            ext,
+        })
+    }
+}
+
+impl<E: Serialize> Attestation<E> {
     pub(crate) fn check_extension(&self) -> Result<(), Error> {
         check_extension(&self.ext)
     }

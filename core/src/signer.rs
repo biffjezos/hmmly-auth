@@ -9,7 +9,10 @@ use ring::{
 };
 use serde::Serialize;
 
-use crate::{Assertion, Claims, Error, Forwarded, Kind, Service, ServiceClaims, User, Verifier};
+use crate::{
+    Assertion, Attestation, Attested, Claims, Error, Forwarded, Kind, SERVICE_ROLE, Service, ServiceClaims,
+    SharedSecret, User, Verifier,
+};
 
 /// The public half of a signer, kept so it can hand out its verify-only counterpart.
 #[derive(Clone)]
@@ -43,14 +46,16 @@ impl<K> std::fmt::Debug for Signer<K> {
     }
 }
 
-impl<K: Kind> Signer<K> {
+impl<K: SharedSecret> Signer<K> {
     /// HMAC-SHA256 with a shared secret handed in by the application. No key id: this is the
-    /// shape of tokens issued before key ids existed.
+    /// shape of tokens issued before key ids existed. Not available for attestations.
     #[must_use]
     pub fn hs256(secret: &[u8]) -> Self {
         Self::new(Algorithm::HS256, EncodingKey::from_secret(secret), None, Counterpart::Secret(secret.to_vec()))
     }
+}
 
+impl<K: Kind> Signer<K> {
     /// Ed25519 with a PKCS#8 private key (see [`generate_ed25519`]) and the key id written into every token.
     /// For service tokens the key id is the service name.
     pub fn ed25519(pkcs8: &[u8], kid: &str) -> Result<Self, Error> {
@@ -87,7 +92,7 @@ impl<K: Kind> Signer<K> {
     /// this signer's issuer and audience.
     pub fn verifier(&self) -> Result<Verifier<K>, Error> {
         let mut verifier = match (&self.counterpart, &self.kid) {
-            (Counterpart::Secret(secret), _) => Verifier::new().with_hs256(secret)?,
+            (Counterpart::Secret(secret), _) => Verifier::hs256(secret),
             (Counterpart::Public(public), Some(kid)) => Verifier::new().with_ed25519(kid, public)?,
             (Counterpart::Public(_), None) => return Err(Error::internal("an Ed25519 signer always has a key id")),
         };
@@ -118,8 +123,12 @@ impl<K: Kind> Signer<K> {
 }
 
 impl Signer<User> {
-    /// Sign user claims. Fails if the extension reuses a registered claim name.
+    /// Sign user claims. Fails if the extension reuses a registered claim name or the role is `service`
+    /// (reserved for service tokens).
     pub fn issue<E: Serialize>(&self, claims: &Claims<E>) -> Result<String, Error> {
+        if claims.role == SERVICE_ROLE {
+            return Err(Error::internal("the role service is reserved for service tokens"));
+        }
         claims.check_extension()?;
         self.sign(claims)
     }
@@ -140,5 +149,19 @@ impl Signer<Forwarded> {
     pub fn issue<E: Serialize>(&self, assertion: &Assertion<E>) -> Result<String, Error> {
         assertion.check_extension()?;
         self.sign(assertion)
+    }
+}
+
+impl Signer<Attested> {
+    /// Sign an attestation. `iss` must be this signer's key id, so one issuer cannot mint for another.
+    /// Fails if the extension reuses a registered claim name.
+    pub fn issue<E: Serialize>(&self, attestation: &Attestation<E>) -> Result<String, Error> {
+        if self.kid.as_deref() != Some(attestation.iss.as_str())
+            || self.issuer.as_ref().is_some_and(|i| *i != attestation.iss)
+        {
+            return Err(Error::internal("an attestation signer may only name itself as iss"));
+        }
+        attestation.check_extension()?;
+        self.sign(attestation)
     }
 }

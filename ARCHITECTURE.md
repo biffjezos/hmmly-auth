@@ -6,7 +6,7 @@ hmmly-auth does identity mechanics and nothing else. Everything application-spec
 
 | Crate | Contents | Depends on |
 |---|---|---|
-| `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Assertion<E>`, `Keys`, `Signer`, `Verifier`, `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate`, `AttemptStore`, `Throttle` | serde, jsonwebtoken, ring |
+| `hmmly-auth-core` | `Claims<E>`, `ServiceClaims`, `Assertion<E>`, `Attestation<E>`, `Keys`, `Signer`, `Verifier`, `Error`, `TokenVersionStore`, `App`, `Policy`, `authenticate`, `AttemptStore`, `Throttle` | serde, jsonwebtoken, ring |
 | `hmmly-auth-opaque` | `DefaultCs`, wire (base64) helpers, `client::Client`; with `server`: `Identifier`, `HmacPepper`, `OpaqueServer`, store traits, in-memory stores; with `conformance`: store checks | opaque-ke, sha2, base64; `server` adds core, hmac, hex |
 | `hmmly-auth-axum` | `Auth<A, P>`, `ServiceAuth`, `Asserted<A, P>`, `Admitted<A>`, `Rejection` | core, axum |
 | `hmmly-auth-wasm` | `wasm-bindgen` wrapper around `client::Client`; optional `panic-hook` feature | opaque without `server` |
@@ -18,11 +18,11 @@ No crate depends on a database or on tokio at runtime, and none reads the enviro
 ```rust
 pub struct Claims<E> {
     pub sub: String, pub role: String, pub tv: Option<u32>,
-    pub iat: u64, pub exp: u64,
+    pub iat: u64, pub exp: u64, pub jti: Option<String>,
     #[serde(flatten)] pub ext: E,          // application-defined fields
 }
 ```
-Registered claim names are fixed (`sub`, `role`, `tv`, `iat`, `exp`) so tokens issued by earlier systems with the same names keep verifying. `E` must not reuse those names; a test rejects colliding extension types. `tv` is the token version used for revocation; tokens without it (e.g. guests) are not revocable unless a policy says so.
+Registered claim names are fixed (`sub`, `role`, `tv`, `iat`, `exp`, `jti`; `iss`, `aud` are stamped) so tokens issued by earlier systems with the same names keep verifying. `E` must not reuse those names; a test rejects colliding extension types. `tv` is the token version used for revocation; tokens without it (e.g. guests) are not revocable by version unless a policy says so. `jti` is an optional token id for per-token revocation (see below).
 
 `ServiceClaims { sub, role, exp, iat: Option<u64> }` is a separate type signed with `ServiceKeys`. User and service tokens use separate key types so a user token can never be verified as a service token or the reverse.
 
@@ -33,11 +33,14 @@ Three parts, each doing one thing:
 - `Verifier<K>` verifies. It holds a small key set: entries of key id, algorithm and key. The token's `kid` picks the entry; the algorithm comes from the entry and a token whose header says otherwise is refused. A token with no `kid` matches the one legacy HS256 entry, which exists so a rollout can run without logging anyone out. A verifier has no way to issue, so a service that only verifies cannot be used to mint tokens.
 - `Keys<K>` (`UserKeys`, `ServiceKeys`) is the original one-secret setup, built from a `Signer` and a `Verifier`.
 
-`K` is a sealed marker: `User`, `Service` or `Forwarded` (assertions). It fixes the JWT header `typ` (`JWT`, `JWT`, `hmmly-assertion+jwt`), the default clock leeway (60 s, 60 s, 5 s) and the rules that differ below. `Signer::sign` and `Verifier::claims` are the only places a JWT is built or parsed.
+`K` is a sealed marker: `User`, `Service`, `Forwarded` (assertions) or `Attested` (attestations). It fixes the JWT header `typ` (`JWT`, `JWT`, `hmmly-assertion+jwt`, `hmmly-attestation+jwt`), the default clock leeway (60 s, 60 s, 5 s, 5 s), an optional lifetime ceiling and the rules that differ below. `User` and `Service` share the type `JWT` (the format predates the library and is a compatibility contract), so they are separated by the role `service`, which only service tokens may carry (`User::bound` and `Signer<User>::issue` both refuse it), and by keeping one key per kind. The HS256 constructors exist only for kinds that implement the sealed `SharedSecret` marker; `Attested` does not, so attestations are Ed25519 only at compile time. `Signer::sign` and `Verifier::claims` are the only places a JWT is built or parsed.
 
 - **Scope.** `iss`/`aud` are stamped by the signer and enforced when the verifier is given `expect_issuer`/`expect_audience`. `accept_unscoped_until(deadline)` also admits tokens that carry neither, until the deadline (a migration window); a wrong value is never admitted.
 - **Per-service keys.** For `Service`, a token signed under a `kid` must carry `sub == kid`, enforced by both signer and verifier. A service holding only its own key cannot claim to be another.
 - **Assertions.** `Assertion<E>` is a short-lived identity (`MAX_ASSERTION_TTL` 30 s) bound to one audience. `Forwarded` verifiers must be given an audience (otherwise every assertion is refused), never apply the migration window, and refuse tokens without the assertion type; user and service verifiers refuse assertions. The `Asserted` extractor applies a `Policy` but does not look up revocation: the gateway did, and the lifetime bounds the lag.
+
+- **Attestations.** `Attestation<E>` is a proof, from one issuer to one consumer, that something was checked about a session that has no account: `sub` (opaque), `iss` (must equal the key id, enforced by signer and verifier through `Kind::bound`, like service tokens), `aud` (required), a random `jti` (128 bits as 32 lowercase hex, 32 to 64 accepted, also checked in `bound` so the generic `Verify` path cannot skip it), `iat`, `exp`. Lifetime ceiling `MAX_ATTESTATION_TTL` (30 min, `Kind::MAX_TTL_SECS`): `Attestation::new` refuses longer or zero, and `Verifier::claims` requires `iat <= now + leeway` and `0 < exp - iat <= limit` for any kind with a ceiling; `Verifier<Attested>::max_ttl` can only lower it. Single use is a separate, atomic store operation (`UsedTokens::first_use`, insert-if-absent) because a read-only deny list lets parallel requests both pass; `consume_attestation` verifies first (nothing is recorded for a bad token), then records, and a store error is an error.
+- **Per-token revocation.** An optional `jti` on user tokens; `TokenVersionStore::token_revoked(jti)` is called by `authenticate` for tokens that carry one, after the version check and whatever the policy says about `revocable`. Tokens without a `jti` cost nothing. The default method fails closed (a store that was never taught about `jti` refuses such tokens). Assertions carry no `jti` and are not looked up.
 
 ## Authentication and policy
 
@@ -116,6 +119,8 @@ One enum, `Error`, with `code() -> &'static str` and `status() -> u16`; `hmmly-a
 | `NO_SERVICE_TOKEN` / `SERVICE_TOKEN_INVALID` | 401 | missing / invalid service token |
 | `NOT_SERVICE_TOKEN` | 403 | valid token, role is not `service` |
 | `NO_ASSERTION` / `ASSERTION_INVALID` | 401 | missing / invalid, expired, wrong-audience or wrong-type assertion |
+| `ATTESTATION_INVALID` | 401 | invalid, expired, not yet valid, wrong-audience, too long-lived, wrong-issuer or wrong-type attestation |
+| `ATTESTATION_USED` | 401 | the attestation was already accepted once |
 | (policy code) | 403 | the code carried by `Denied(code)` |
 | `MALFORMED_MESSAGE` | 400 | base64 or OPAQUE message did not parse (field name in `detail()`) |
 | `LOGIN_SESSION_EXPIRED` | 400 | unknown, used or expired state token |
@@ -126,7 +131,7 @@ One enum, `Error`, with `code() -> &'static str` and `status() -> u16`; `hmmly-a
 | `INTERNAL` | 500 | store or crypto failure; `Debug` shows the detail for your logs, `Display` and clients never do |
 
 ## Security rules baked into the design
-- Algorithm pinned; tokens never choose it. Separate key types for user and service tokens.
+- Algorithm pinned; tokens never choose it. Separate key types for user and service tokens; attestations have no shared-secret form.
 - Fail closed: unknown account, missing version, store error all deny.
 - Secrets are never logged or included in errors. State tokens come from the OS random generator (128 bits).
 - No PII in claims by default: `E` is whatever the application chooses, and the docs recommend identifiers only.

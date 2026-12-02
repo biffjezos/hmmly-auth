@@ -22,10 +22,17 @@ struct Ext {
     tier: String,
 }
 
+/// The one token id this demo store has revoked (logout of a single token).
+const REVOKED_JTI: &str = "00000000000000000000000000000001";
+
 struct Versions(HashMap<String, u32>);
 impl TokenVersionStore for Versions {
     async fn token_version(&self, account: &str) -> Result<Option<u32>, Error> {
         Ok(self.0.get(account).copied())
+    }
+
+    async fn token_revoked(&self, jti: &str) -> Result<bool, Error> {
+        Ok(jti == REVOKED_JTI)
     }
 }
 
@@ -116,6 +123,12 @@ fn user_token(state: &State, sub: &str, role: &str, tv: u32) -> String {
     state.user.issue(&claims).unwrap()
 }
 
+fn token_with_jti(state: &State, sub: &str, role: &str, tv: Option<u32>, jti: &str) -> String {
+    let mut claims = Claims::new(sub, role, tv, Duration::from_secs(60), Ext { tier: "regular".into() });
+    claims.jti = Some(jti.into());
+    state.user.issue(&claims).unwrap()
+}
+
 async fn call(app: &Router, path: &str, header: Option<(&str, String)>) -> (StatusCode, String) {
     let mut request = Request::builder().uri(path);
     if let Some((name, value)) = header {
@@ -142,6 +155,24 @@ async fn user_tokens_are_verified_and_revocation_is_checked() {
         call(&app, "/me", bearer(user_token(&state, "u1", "user", 0))).await,
         (StatusCode::UNAUTHORIZED, r#"{"code":"TOKEN_REVOKED"}"#.into())
     );
+}
+
+#[tokio::test]
+async fn a_revoked_token_id_is_refused_on_every_bearer_route() {
+    let state = state();
+    let app = app(&state);
+    let bearer = |t: String| Some(("authorization", format!("Bearer {t}")));
+    let revoked = |sub, role, tv| bearer(token_with_jti(&state, sub, role, tv, REVOKED_JTI));
+    let live = |sub, role, tv| bearer(token_with_jti(&state, sub, role, tv, "00000000000000000000000000000002"));
+    let gone = (StatusCode::UNAUTHORIZED, r#"{"code":"TOKEN_REVOKED"}"#.to_string());
+
+    // The same account, valid version: one token is out, another is not.
+    assert_eq!(call(&app, "/me", live("u1", "user", Some(1))).await, (StatusCode::OK, "u1".into()));
+    assert_eq!(call(&app, "/me", revoked("u1", "user", Some(1))).await, gone);
+    assert_eq!(call(&app, "/admin", revoked("a1", "admin", Some(0))).await, gone);
+    // A token with no version (a guest) is revoked by its id too.
+    assert_eq!(call(&app, "/me", revoked("guest-1", "guest", None)).await, gone);
+    assert_eq!(call(&app, "/me", live("guest-1", "guest", None)).await, (StatusCode::OK, "guest-1".into()));
 }
 
 #[tokio::test]

@@ -2,6 +2,20 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.4.0
+
+Breaking (minor, while < 1.0). Two features and two hardenings; migration notes below.
+
+Added
+- Attestations: `Attestation<E>`, `AttestationSigner` (`Signer<Attested>`), `AttestationVerifier`, `MAX_ATTESTATION_TTL` (30 min), `Verifier<Attested>::{verify_attestation, max_ttl}`, `UsedTokens`, `consume_attestation`, errors `ATTESTATION_INVALID` and `ATTESTATION_USED` (401). A proof from one issuer to one consumer about a session with no account: own header type `hmmly-attestation+jwt`, EdDSA only (no HS256 constructor exists), `aud` and `jti` required, `iss` must equal the key id, 5 s leeway, lifetime ceiling enforced by issuer and verifier, single use through an atomic store operation. See API.md.
+- Per-token revocation: `Claims::jti` (optional), `new_jti()`, and the defaulted `TokenVersionStore::token_revoked(jti)`, called by `authenticate` (so by every axum `Auth` extractor) for tokens that carry a `jti`. Optional and free for apps that do not use it. The default fails closed.
+
+Changed (migration)
+- `Claims` has a new public field `jti: Option<String>`: code that builds `Claims { .. }` by struct literal must add `jti: None`; `Claims::new` is unchanged. `jti` is now a registered claim name: an extension field called `jti` is refused when issuing (and a token carrying one no longer deserializes into that extension), so remove it and use `claims.jti`.
+- The role `service` is reserved for service tokens: `Signer<User>`/`UserKeys` refuse to issue a user token with it and user verifiers refuse one. Service and user tokens share the header type `JWT` (a compatibility contract), so this closes the case where a key registered for both kinds let a token pass as the other. Keep one key per kind regardless.
+- `Signer::hs256`, `Verifier::with_hs256` and `Keys<K>` are available for `User`, `Service` and `Forwarded` only (the new sealed `SharedSecret` marker); no existing call changes.
+- Tests: attestation guards with a mutation check for each (one kind never verifies as another with one key shared by all four, algorithm confusion, forged kid/iss, `jti` shape, lifetime, leeway, single use under parallel requests), per-token revocation including the axum extractors.
+
 ## 0.3.3
 
 Additive; no break.

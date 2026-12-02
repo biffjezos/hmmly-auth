@@ -23,6 +23,10 @@ pub enum Error {
     NoAssertion,
     /// The assertion is invalid, expired, for another audience or of the wrong type.
     AssertionInvalid,
+    /// The attestation is invalid, expired, not yet valid, for another audience, too long-lived or of the wrong type.
+    AttestationInvalid,
+    /// The attestation was already used once.
+    AttestationUsed,
     /// A policy refused the caller; carries the policy's own stable code.
     Denied(&'static str),
     /// A base64 or OPAQUE message did not parse; carries the field name.
@@ -64,6 +68,8 @@ impl Error {
             Self::NotServiceToken => "NOT_SERVICE_TOKEN",
             Self::NoAssertion => "NO_ASSERTION",
             Self::AssertionInvalid => "ASSERTION_INVALID",
+            Self::AttestationInvalid => "ATTESTATION_INVALID",
+            Self::AttestationUsed => "ATTESTATION_USED",
             Self::Denied(code) => code,
             Self::Malformed(_) => "MALFORMED_MESSAGE",
             Self::LoginSessionExpired => "LOGIN_SESSION_EXPIRED",
@@ -87,6 +93,8 @@ impl Error {
             | Self::ServiceTokenInvalid
             | Self::NoAssertion
             | Self::AssertionInvalid
+            | Self::AttestationInvalid
+            | Self::AttestationUsed
             | Self::InvalidCredentials => 401,
             Self::NotServiceToken | Self::Denied(_) | Self::InvalidCurrentPassword => 403,
             Self::Malformed(_) | Self::LoginSessionExpired => 400,

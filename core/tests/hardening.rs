@@ -184,14 +184,23 @@ fn per_service_keys_bind_the_subject_to_the_key_id() {
     // The signer itself refuses to name another service.
     assert!(gateway.issue(&ServiceClaims::new("users", TTL)).is_err());
 
-    // A compromised `users` service signs `sub: gateway` with ITS OWN key and key id, going around
-    // the signer's check (a user-kind signer with the same key produces the same wire format).
-    let impostor_signer = Signer::<User>::ed25519(&users_private, "users").unwrap();
-    let forged = impostor_signer.issue(&Claims::new("gateway", "service", None, TTL, ())).unwrap();
-    assert_eq!(verifier.verify_service(&forged), Err(Error::ServiceTokenInvalid));
+    // A compromised `users` service signs `sub: gateway` with ITS OWN key and key id by hand, going around the
+    // signer's check. (A user-kind signer refuses the role `service`, so it cannot make this token either.)
+    assert!(
+        Signer::<User>::ed25519(&users_private, "users")
+            .unwrap()
+            .issue(&Claims::new("users", "service", None, TTL, ()))
+            .is_err()
+    );
+    let by_hand = |sub: &str| {
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.kid = Some("users".into());
+        let payload = json!({ "sub": sub, "role": "service", "iat": 1, "exp": 4_102_444_800_u64 });
+        encode(&header, &payload, &EncodingKey::from_ed_der(&users_private)).unwrap()
+    };
+    assert_eq!(verifier.verify_service(&by_hand("gateway")), Err(Error::ServiceTokenInvalid));
     // The same forger naming itself is fine: the binding rejects only impersonation.
-    let honest = impostor_signer.issue(&Claims::new("users", "service", None, TTL, ())).unwrap();
-    assert_eq!(verifier.verify_service(&honest).unwrap().sub, "users");
+    assert_eq!(verifier.verify_service(&by_hand("users")).unwrap().sub, "users");
 
     // A token relabelled with another service's key id fails on the signature.
     assert!(verifier.verify_service(&relabel(&own, "users")).is_err());

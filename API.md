@@ -3,22 +3,24 @@
 What a consumer needs. Pin a tag:
 
 ```toml
-hmmly-auth-core   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
-hmmly-auth-opaque = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
-hmmly-auth-axum   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.2.0" }
+hmmly-auth-core   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.4.0" }
+hmmly-auth-opaque = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.4.0" }
+hmmly-auth-axum   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.4.0" }
 ```
 `hmmly-auth-opaque` has features `server` (default), `conformance`. Use `default-features = false` for the client only.
 
 ## Tokens (`hmmly-auth-core`)
 
 ```rust
-// Claims on the wire: { sub, role, tv?, iat, exp, ...your fields }
+// Claims on the wire: { sub, role, tv?, iat, exp, jti?, ...your fields }
 let claims = Claims::new(account_id, "user", Some(token_version), Duration::from_secs(3600), MyExt { .. });
-let token  = user_keys.issue(&claims)?;                  // Err if MyExt reuses sub/role/tv/iat/exp
+let token  = user_keys.issue(&claims)?;                  // Err if MyExt reuses sub/role/tv/iat/exp/iss/aud/jti, or the role is "service"
 let back: Claims<MyExt> = user_keys.verify_user(&token)?; // signature + expiry, algorithm pinned to HS256
 ```
 - `UserKeys::hs256(secret: &[u8])`, `ServiceKeys::hs256(secret)`: separate types, so a user token never verifies as a service token. Secrets are yours to supply; the library reads no environment.
 - Service tokens: `ServiceClaims::new(name, ttl)`, `service_keys.issue(&claims)`, `service_keys.verify_service(token)` (also requires `role == "service"`).
+- The role `service` belongs to service tokens: a user token cannot carry it (issuing refuses, verifying refuses), so a service token never passes as a user token.
+- `claims.jti` (optional) is a token id for per-token revocation; `new_jti()` makes one (128 random bits, 32 lowercase hex). See Authentication and policy.
 - `bearer(header_value) -> &str` strips an optional `Bearer ` prefix.
 - `Keys` (above) is the simple setup: one shared HS256 secret that signs and verifies. For Ed25519, key ids, rotation and services that must not be able to sign, use `Signer` and `Verifier` (next section). Everything in this section keeps working.
 
@@ -68,6 +70,28 @@ let assertion: Assertion<MyExt> = verifier.verify_assertion(&token)?;   // .into
 - The audience is the one service the assertion is for. The unscoped migration window never applies to assertions.
 - The service does not look up revocation: the gateway did, and the 30 s lifetime (5 s leeway) bounds how long a revocation can lag. There is no replay store; the lifetime is the only limit.
 
+## Attestations (`Attestation`, `AttestationSigner`, `AttestationVerifier`)
+
+A signed proof, from one service to one consumer, that something was checked about a session that has no account yet (for example a live-human check before registration). It is not an identity: `sub` is an opaque session id the issuer chooses. Ed25519 only.
+
+```rust
+// issuer (the verification service): one key and key id of its own
+let signer = AttestationSigner::ed25519(&private, "verification")?;            // Signer<Attested>
+let attestation = Attestation::new("verification", session_id, "authority", Duration::from_secs(300), MyExt { .. })?;
+let token = signer.issue(&attestation)?;   // attestation.jti is the random token id; Err if iss != the key id or MyExt reuses a registered name
+
+// consumer (the authority): public keys only, and its own audience (mandatory: without one every attestation is refused)
+let verifier = AttestationVerifier::new().with_ed25519("verification", &public)?.expect_audience("authority");
+let a: Attestation<MyExt> = verifier.verify_attestation(&token)?;              // Err(AttestationInvalid)
+let a: Attestation<MyExt> = consume_attestation(&verifier, &used, &token).await?; // verifies AND accepts it once
+```
+- Claims: `sub`, `iss` (must equal the key id the token is signed with, so one issuer cannot mint for another), `aud` (required), `jti` (required), `iat`, `exp`, plus your flattened extension.
+- Type `hmmly-attestation+jwt`; user, service and assertion verifiers refuse it and it refuses theirs, even if one key were registered for all four kinds. There is no shared-secret (HS256) constructor and no unscoped migration window.
+- Lifetime: at most `MAX_ATTESTATION_TTL` (30 minutes). `Attestation::new` refuses a longer or zero lifetime, and the verifier refuses any token whose `exp - iat` is above the limit, which `verifier.max_ttl(d)` can lower but never raise. Tokens issued in the future (beyond a 5 s leeway) and `exp <= iat` are refused. Leeway is 5 s.
+- `jti`: 32 to 64 lowercase hex characters (at least 128 bits), checked by the verifier.
+- Single use: implement `UsedTokens::first_use(&self, jti, expires_at) -> Result<bool, Error>` as ONE atomic insert-if-absent (a unique index or `SET NX`), returning `true` only for the first call; keep the id until `expires_at` plus a minute. `consume_attestation` then gives `AttestationUsed` for a second use and an error (never acceptance) if the store fails. A token that does not verify is not recorded, so a refused attempt does not burn a good attestation; a good one is burned even if your later steps fail. A read-then-write deny list is not enough: two parallel requests could both pass.
+- Keep one key per kind. Never register the same key for attestations and for other token kinds.
+
 ## Authentication and policy
 
 ```rust
@@ -83,6 +107,7 @@ impl Policy<Mine> for Admin {
 let claims = authenticate::<Mine, Admin>(&user_keys, &versions, token).await?;
 ```
 - `TokenVersionStore::token_version(&self, account) -> Result<Option<u32>, Error>`; `None` = account gone = revoked.
+- Per-token revocation (optional): a token with a `jti` is also checked by `TokenVersionStore::token_revoked(&self, jti) -> Result<bool, Error>`, after the version check, on every path through `authenticate` (so on every axum `Auth` extractor), even when the policy is not `revocable` (guests have no version). A token without a `jti` never causes the call, so apps that do not use it pay nothing. The method has a default that FAILS CLOSED: a store that does not implement it refuses tokens that carry a `jti` (`INTERNAL`), it never waves them through. A store error refuses the token. Keep revoked ids until the token's own `exp`. Assertions carry no `jti` and are not looked up (their 30 s lifetime bounds the lag).
 - `Any` allows every valid token and is revocable only if the token has `tv`.
 - Order: signature and expiry, policy, then revocation. Failures are `Error` values (see codes below).
 
@@ -198,6 +223,8 @@ throttle.record_failure(&identifier_hex).await?;   // or record_success(..) to c
 | `NO_SERVICE_TOKEN` / `SERVICE_TOKEN_INVALID` | 401 | missing / invalid service token |
 | `NOT_SERVICE_TOKEN` | 403 | valid token without role `service` |
 | `NO_ASSERTION` / `ASSERTION_INVALID` | 401 | missing / invalid, expired, wrong-audience or wrong-type assertion |
+| `ATTESTATION_INVALID` | 401 | invalid, expired, not yet valid, wrong-audience, too long-lived, wrong-issuer or wrong-type attestation |
+| `ATTESTATION_USED` | 401 | the attestation was already accepted once |
 | your `Denied(code)` | 403 | policy refusal |
 | `MALFORMED_MESSAGE` | 400 | message did not parse; `Error::field()` names it (`registrationRequest`, `registrationUpload`, `credentialRequest`, `credentialFinalization`) |
 | `LOGIN_SESSION_EXPIRED` | 400 | unknown, used, expired or wrong-flow state token (also: state belongs to another account) |
@@ -210,7 +237,7 @@ throttle.record_failure(&identifier_hex).await?;   // or record_success(..) to c
 
 ## Compatibility contracts
 
-- Claim names `sub`, `role`, `tv`, `iat`, `exp` (and `iss`, `aud` when scoped); extension fields are flattened next to them. `Error` is `#[non_exhaustive]`: add a wildcard arm when matching.
+- Claim names `sub`, `role`, `tv`, `iat`, `exp`, `jti` (and `iss`, `aud` when scoped); header types `JWT` (user and service tokens), `hmmly-assertion+jwt`, `hmmly-attestation+jwt`; extension fields are flattened next to them. `Error` is `#[non_exhaustive]`: add a wildcard arm when matching.
 - Cipher suite: Ristretto255, `TripleDh<Ristretto255, Sha512>`, `Argon2<'static>` default parameters (19 MiB, 2 passes, 1 lane); `opaque-ke` pinned exactly (`=4.1.0-pre.1`; a caret range would let a consumer without a lockfile float to a newer pre-release). Existing records and clients stay valid only while these stay fixed.
 - The OPAQUE credential identifier is the bytes of the `Identifier`; for `HmacPepper` the lowercase hex of HMAC-SHA256.
 - `ServerLoginParameters::default()` (no context string, no custom identifiers).

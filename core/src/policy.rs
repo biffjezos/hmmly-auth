@@ -4,12 +4,27 @@ use std::future::Future;
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Claims, Error, User, Verify};
+use crate::{Attestation, Attested, Claims, Error, User, Verifier, Verify};
 
-/// Looks up the current token version of an account, for revocation.
+/// Looks up what revokes a token: the account's token version and, for tokens that carry a `jti`, per-token revocation.
 pub trait TokenVersionStore: Send + Sync {
     /// The stored version, or `None` if the account no longer exists.
     fn token_version(&self, account: &str) -> impl Future<Output = Result<Option<u32>, Error>> + Send;
+
+    /// Whether the token with this `jti` was revoked (logout of one token). Called for every token that carries
+    /// a `jti`, after the version check; tokens without one never cause a call. The default refuses: a store that
+    /// does not implement it must not be handed tokens with a `jti`, so a missing implementation fails closed.
+    fn token_revoked(&self, _jti: &str) -> impl Future<Output = Result<bool, Error>> + Send {
+        async { Err(Error::internal("tokens carry a jti but the store does not implement token_revoked")) }
+    }
+}
+
+/// Remembers which attestations were already used, so each is accepted once.
+pub trait UsedTokens: Send + Sync {
+    /// Record `jti` and say whether this is its first use: `true` for the first call, `false` for any later one.
+    /// It must be ONE atomic insert-if-absent (a unique index, `SET NX`): a read followed by a write lets two
+    /// parallel requests both pass. Keep the id until `expires_at` (seconds since the epoch) plus a minute.
+    fn first_use(&self, jti: &str, expires_at: u64) -> impl Future<Output = Result<bool, Error>> + Send;
 }
 
 /// Binds an application's claim extension and revocation store to the library.
@@ -55,8 +70,8 @@ pub fn authorize<A: App, P: Policy<A>>(claims: &Claims<A::Ext>) -> Result<(), Er
     P::check(claims).map_err(|Denied(code)| Error::Denied(code))
 }
 
-/// Verify a user token, apply the policy, then check revocation against the store.
-/// A missing account counts as revoked.
+/// Verify a user token, apply the policy, then check revocation against the store: the token version (a missing
+/// account counts as revoked) and, if the token has a `jti`, per-token revocation.
 pub async fn authenticate<A: App, P: Policy<A>>(
     keys: &impl Verify<User>,
     versions: &A::Versions,
@@ -70,5 +85,22 @@ pub async fn authenticate<A: App, P: Policy<A>>(
             return Err(Error::TokenRevoked);
         }
     }
+    if let Some(jti) = &claims.jti
+        && versions.token_revoked(jti).await?
+    {
+        return Err(Error::TokenRevoked);
+    }
     Ok(claims)
+}
+
+/// Verify an attestation and accept it once: the `jti` is recorded in `used`. A second use is
+/// [`Error::AttestationUsed`]; a store failure is an error (never accepted). The proof is burned even if the
+/// caller's own later steps fail.
+pub async fn consume_attestation<E: serde::de::DeserializeOwned>(
+    verifier: &Verifier<Attested>,
+    used: &impl UsedTokens,
+    token: &str,
+) -> Result<Attestation<E>, Error> {
+    let attestation: Attestation<E> = verifier.verify_attestation(token)?;
+    if used.first_use(&attestation.jti, attestation.exp).await? { Ok(attestation) } else { Err(Error::AttestationUsed) }
 }
