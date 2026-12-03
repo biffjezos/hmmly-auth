@@ -49,12 +49,13 @@ pub struct Lockouts {
     /// Login lockout, keyed by identifier. Off by default: it lets anyone who knows an identifier
     /// lock that account out, so enable it only together with other rate limiting.
     pub login: Option<Lockout>,
-    /// Password-change lockout, keyed by account. The caller is already authenticated.
-    pub password_change: Option<Lockout>,
+    /// Lockout for proving the current password while already authenticated (password change and
+    /// re-authentication share one counter), keyed by account.
+    pub current_password: Option<Lockout>,
 }
 
 impl Default for Lockouts {
     fn default() -> Self {
-        Self { login: None, password_change: Some(Lockout { max_failures: 5, window: Duration::from_secs(15 * 60) }) }
+        Self { login: None, current_password: Some(Lockout { max_failures: 5, window: Duration::from_secs(15 * 60) }) }
     }
 }

@@ -63,11 +63,21 @@ fn token<'a>(parts: &'a Parts, header: &HeaderName) -> &'a str {
 }
 
 /// A verified user token that satisfies policy `P` of application `A`.
-/// Destructure with `Auth { claims, .. }`.
+/// Destructure with `Auth { claims, .. }`. A locked session is refused unless `P::allow_locked` says otherwise;
+/// [`Auth::is_locked`] tells which case a handler is in.
 pub struct Auth<A: App, P: Policy<A>> {
     /// The verified claims.
     pub claims: Claims<A::Ext>,
+    locked: bool,
     policy: PhantomData<fn() -> P>,
+}
+
+impl<A: App, P: Policy<A>> Auth<A, P> {
+    /// Whether the session is locked. Only true under a policy that allows locked sessions.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
 }
 
 impl<S, A, P> FromRequestParts<S> for Auth<A, P>
@@ -89,7 +99,7 @@ where
         let versions = Arc::<A::Versions>::from_ref(state);
         authenticate::<A, P>(keys.as_ref(), &versions, token)
             .await
-            .map(|claims| Self { claims, policy: PhantomData })
+            .map(|session| Self { locked: session.is_locked(), claims: session.claims, policy: PhantomData })
             .map_err(Rejection)
     }
 }

@@ -1,4 +1,4 @@
-//! Per-token revocation: the `jti` claim and `TokenVersionStore::token_revoked`.
+//! Per-token revocation: the `jti` claim and `TokenVersionStore::token_status`.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -8,7 +8,7 @@ use std::{
 
 use base64::Engine;
 use hmmly_auth_core::{
-    Any, App, Assertion, Claims, Denied, Error, Policy, TokenVersionStore, UserKeys, authenticate, new_jti,
+    Any, App, Assertion, Claims, Denied, Error, Policy, TokenStatus, TokenVersionStore, UserKeys, authenticate, new_jti,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -39,12 +39,12 @@ impl TokenVersionStore for Store {
         Ok(self.versions.get(account).copied())
     }
 
-    async fn token_revoked(&self, jti: &str) -> Result<bool, Error> {
+    async fn token_status(&self, jti: &str) -> Result<TokenStatus, Error> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         if self.fail {
             return Err(Error::internal("revocation store down"));
         }
-        Ok(self.revoked.contains(jti))
+        Ok(if self.revoked.contains(jti) { TokenStatus::Revoked } else { TokenStatus::Active })
     }
 }
 
@@ -182,4 +182,93 @@ fn assertions_carry_no_jti() {
     let assertion = Assertion::from_claims(claims, "authority", TTL);
     assert!(serde_json::to_value(&assertion).unwrap().get("jti").is_none());
     assert_eq!(assertion.into_claims().jti, None, "an assertion never brings a jti back into the revocation check");
+}
+
+/// A store that reports one session as locked and counts its lookups.
+struct Locking;
+impl TokenVersionStore for Locking {
+    async fn token_version(&self, _: &str) -> Result<Option<u32>, Error> {
+        Ok(Some(1))
+    }
+
+    async fn token_status(&self, jti: &str) -> Result<TokenStatus, Error> {
+        Ok(if jti == "c".repeat(32) { TokenStatus::Locked } else { TokenStatus::Active })
+    }
+}
+
+struct Lockable;
+impl App for Lockable {
+    type Ext = Ext;
+    type Versions = Locking;
+}
+
+struct SeesLocked;
+impl Policy<Lockable> for SeesLocked {
+    fn check(_: &Claims<Ext>) -> Result<(), Denied> {
+        Ok(())
+    }
+
+    fn allow_locked(_: &Claims<Ext>) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_locked_session_is_refused_unless_the_policy_allows_it() {
+    let (locked, _) = token(Some(1), Some("c".repeat(32).as_str()));
+    let (open, _) = token(Some(1), Some("d".repeat(32).as_str()));
+    let (no_jti, _) = token(Some(1), None);
+    assert_eq!(authenticate::<Lockable, Any>(&keys(), &Locking, &locked).await.unwrap_err(), Error::SessionLocked);
+    let session = authenticate::<Lockable, SeesLocked>(&keys(), &Locking, &locked).await.unwrap();
+    assert!(session.is_locked());
+    assert!(!authenticate::<Lockable, SeesLocked>(&keys(), &Locking, &open).await.unwrap().is_locked());
+    // A token without a jti has no session to lock: it is never locked, and costs no lookup.
+    assert!(!authenticate::<Lockable, Any>(&keys(), &Locking, &no_jti).await.unwrap().is_locked());
+}
+
+#[tokio::test]
+async fn a_locked_session_is_still_subject_to_the_version_and_the_policy() {
+    let (stale, _) = token(Some(0), Some("c".repeat(32).as_str()));
+    assert_eq!(authenticate::<Lockable, SeesLocked>(&keys(), &Locking, &stale).await.unwrap_err(), Error::TokenRevoked);
+}
+
+#[test]
+fn auth_time_is_set_only_by_authenticated_and_reauthenticated() {
+    let plain = Claims::new("u1", "user", Some(1), TTL, ext());
+    assert_eq!(plain.auth_time, None);
+    assert!(!plain.authenticated_within(Duration::from_secs(3600)), "no auth_time never counts as recent");
+
+    let fresh = plain.clone().authenticated();
+    assert_eq!(fresh.auth_time, Some(fresh.iat));
+    assert!(fresh.authenticated_within(Duration::from_secs(60)));
+
+    let mut old = fresh.clone();
+    old.auth_time = Some(old.iat - 600);
+    assert!(!old.authenticated_within(Duration::from_secs(300)));
+    assert!(old.authenticated_within(Duration::from_secs(900)));
+
+    // A re-authentication keeps the session (jti, identity, extension) and refreshes auth_time and the lifetime.
+    old.jti = Some("a".repeat(32));
+    let renewed = old.reauthenticated(Duration::from_secs(120));
+    assert_eq!(
+        (&renewed.sub, &renewed.role, renewed.tv, &renewed.jti, &renewed.ext),
+        (&old.sub, &old.role, old.tv, &old.jti, &old.ext)
+    );
+    assert_eq!(renewed.auth_time, Some(renewed.iat));
+    assert_eq!(renewed.exp - renewed.iat, 120);
+}
+
+#[test]
+fn auth_time_round_trips_is_absent_when_unset_and_cannot_be_shadowed() {
+    let (_, claims) = token(Some(1), None);
+    let claims = claims.authenticated();
+    let signed = keys().issue(&claims).unwrap();
+    assert_eq!(keys().verify_user::<Ext>(&signed).unwrap().auth_time, claims.auth_time);
+    let (unset, _) = token(Some(1), None);
+    let body = unset.split('.').nth(1).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap();
+    assert!(payload.get("auth_time").is_none());
+    let shadowing = Claims::new("u1", "user", Some(1), TTL, json!({ "auth_time": 1 }));
+    assert!(keys().issue(&shadowing).is_err());
 }

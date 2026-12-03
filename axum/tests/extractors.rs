@@ -12,7 +12,7 @@ use axum::{
 use hmmly_auth_axum::{Asserted, Auth, ServiceAuth};
 use hmmly_auth_core::{
     Any, App, Assertion, AssertionSigner, AssertionVerifier, Claims, Denied, Error, Policy, Service, ServiceClaims,
-    ServiceKeys, Signer, TokenVersionStore, User, UserKeys, Verifier, generate_ed25519,
+    ServiceKeys, Signer, TokenStatus, TokenVersionStore, User, UserKeys, Verifier, generate_ed25519,
 };
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -24,6 +24,8 @@ struct Ext {
 
 /// The one token id this demo store has revoked (logout of a single token).
 const REVOKED_JTI: &str = "00000000000000000000000000000001";
+/// The one token id this demo store has locked.
+const LOCKED_JTI: &str = "00000000000000000000000000000003";
 
 struct Versions(HashMap<String, u32>);
 impl TokenVersionStore for Versions {
@@ -31,8 +33,12 @@ impl TokenVersionStore for Versions {
         Ok(self.0.get(account).copied())
     }
 
-    async fn token_revoked(&self, jti: &str) -> Result<bool, Error> {
-        Ok(jti == REVOKED_JTI)
+    async fn token_status(&self, jti: &str) -> Result<TokenStatus, Error> {
+        Ok(match jti {
+            REVOKED_JTI => TokenStatus::Revoked,
+            LOCKED_JTI => TokenStatus::Locked,
+            _ => TokenStatus::Active,
+        })
     }
 }
 
@@ -46,6 +52,18 @@ struct Admin;
 impl Policy<Demo> for Admin {
     fn check(c: &Claims<Ext>) -> Result<(), Denied> {
         if c.role == "admin" { Ok(()) } else { Err(Denied("ADMIN_REQUIRED")) }
+    }
+}
+
+/// A route a locked session still needs (re-authenticate, log out).
+struct AllowLocked;
+impl Policy<Demo> for AllowLocked {
+    fn check(_: &Claims<Ext>) -> Result<(), Denied> {
+        Ok(())
+    }
+
+    fn allow_locked(_: &Claims<Ext>) -> bool {
+        true
     }
 }
 
@@ -107,6 +125,10 @@ fn app(state: &State) -> Router {
     Router::new()
         .route("/me", get(|Auth { claims, .. }: Auth<Demo, Any>| async move { claims.sub }))
         .route("/admin", get(|_: Auth<Demo, Admin>| async { "ok" }))
+        .route(
+            "/while-locked",
+            get(|auth: Auth<Demo, AllowLocked>| async move { format!("{} locked={}", auth.claims.sub, auth.is_locked()) }),
+        )
         .route("/internal", get(|ServiceAuth(claims): ServiceAuth| async move { claims.sub }))
         .route("/asserted", get(|Asserted { claims, .. }: Asserted<Demo, Any>| async move { claims.sub }))
         .route("/asserted-admin", get(|_: Asserted<Demo, Admin>| async { "ok" }))
@@ -173,6 +195,27 @@ async fn a_revoked_token_id_is_refused_on_every_bearer_route() {
     // A token with no version (a guest) is revoked by its id too.
     assert_eq!(call(&app, "/me", revoked("guest-1", "guest", None)).await, gone);
     assert_eq!(call(&app, "/me", live("guest-1", "guest", None)).await, (StatusCode::OK, "guest-1".into()));
+}
+
+#[tokio::test]
+async fn a_locked_session_is_refused_unless_the_policy_allows_it() {
+    let state = state();
+    let app = app(&state);
+    let bearer =
+        |jti: &str| Some(("authorization", format!("Bearer {}", token_with_jti(&state, "u1", "user", Some(1), jti))));
+    let locked = (StatusCode::FORBIDDEN, r#"{"code":"SESSION_LOCKED"}"#.to_string());
+
+    // Fail closed: the ordinary extractors refuse a locked session, whatever the route.
+    assert_eq!(call(&app, "/me", bearer(LOCKED_JTI)).await, locked);
+    assert_eq!(call(&app, "/admin", bearer(LOCKED_JTI)).await.0, StatusCode::FORBIDDEN);
+    // A route that opts in sees it, and can tell.
+    assert_eq!(call(&app, "/while-locked", bearer(LOCKED_JTI)).await, (StatusCode::OK, "u1 locked=true".into()));
+    assert_eq!(
+        call(&app, "/while-locked", bearer("00000000000000000000000000000002")).await,
+        (StatusCode::OK, "u1 locked=false".into())
+    );
+    // Locked sessions are still revoked by logout, and unlocked by no one but the store.
+    assert_eq!(call(&app, "/while-locked", bearer(REVOKED_JTI)).await.0, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

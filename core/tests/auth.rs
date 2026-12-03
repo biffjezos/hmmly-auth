@@ -156,7 +156,7 @@ fn user_and_service_tokens_are_not_interchangeable() {
 async fn revocation_matches_token_version_and_fails_closed() {
     let token = keys().issue(&Claims::new("u1", "user", Some(2), Duration::from_secs(60), ext())).unwrap();
     let ok = authenticate::<Test, Any>(&keys(), &versions("u1", 2), &token).await;
-    assert_eq!(ok.unwrap().sub, "u1");
+    assert_eq!(ok.unwrap().claims.sub, "u1");
     let stale = authenticate::<Test, Any>(&keys(), &versions("u1", 3), &token).await;
     assert_eq!(stale.unwrap_err(), Error::TokenRevoked);
     let gone = authenticate::<Test, Any>(&keys(), &Versions::default(), &token).await;

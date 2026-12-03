@@ -6,16 +6,30 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Attestation, Attested, Claims, Error, User, Verifier, Verify};
 
-/// Looks up what revokes a token: the account's token version and, for tokens that carry a `jti`, per-token revocation.
+/// The stored state of one session, the token's `jti`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenStatus {
+    /// Usable.
+    Active,
+    /// Valid, but the password must be proven again before the session may be used for anything that needs it.
+    Locked,
+    /// Revoked (logout of this one session).
+    Revoked,
+}
+
+/// Looks up what revokes or locks a token: the account's token version and, for tokens that carry a `jti`, the
+/// state of that one session.
 pub trait TokenVersionStore: Send + Sync {
     /// The stored version, or `None` if the account no longer exists.
     fn token_version(&self, account: &str) -> impl Future<Output = Result<Option<u32>, Error>> + Send;
 
-    /// Whether the token with this `jti` was revoked (logout of one token). Called for every token that carries
-    /// a `jti`, after the version check; tokens without one never cause a call. The default refuses: a store that
-    /// does not implement it must not be handed tokens with a `jti`, so a missing implementation fails closed.
-    fn token_revoked(&self, _jti: &str) -> impl Future<Output = Result<bool, Error>> + Send {
-        async { Err(Error::internal("tokens carry a jti but the store does not implement token_revoked")) }
+    /// The state of the session with this `jti`: one lookup per request answers both "revoked?" and "locked?".
+    /// Called for every token that carries a `jti`, after the version check; tokens without one never cause a call.
+    /// Writing the state (logout, lock, unlock) is the application's own store operation. The default refuses: a
+    /// store that does not implement it must not be handed tokens with a `jti`, so a missing implementation fails
+    /// closed.
+    fn token_status(&self, _jti: &str) -> impl Future<Output = Result<TokenStatus, Error>> + Send {
+        async { Err(Error::internal("tokens carry a jti but the store does not implement token_status")) }
     }
 }
 
@@ -49,6 +63,30 @@ pub trait Policy<A: App> {
     fn revocable(_claims: &Claims<A::Ext>) -> bool {
         true
     }
+
+    /// Whether a locked session may pass. Defaults to false (fail closed): a locked session is refused with
+    /// `SESSION_LOCKED`. Allow it only for what a locked session needs, such as re-authenticating or logging out.
+    #[must_use]
+    fn allow_locked(_claims: &Claims<A::Ext>) -> bool {
+        false
+    }
+}
+
+/// A verified user token and the state of its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session<E> {
+    /// The verified claims.
+    pub claims: Claims<E>,
+    locked: bool,
+}
+
+impl<E> Session<E> {
+    /// Whether the session is locked. Always false unless the policy allowed locked sessions: otherwise a locked
+    /// session never gets this far.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
 }
 
 /// Allows every valid token; revocable only if the token carries a version.
@@ -70,13 +108,14 @@ pub fn authorize<A: App, P: Policy<A>>(claims: &Claims<A::Ext>) -> Result<(), Er
     P::check(claims).map_err(|Denied(code)| Error::Denied(code))
 }
 
-/// Verify a user token, apply the policy, then check revocation against the store: the token version (a missing
-/// account counts as revoked) and, if the token has a `jti`, per-token revocation.
+/// Verify a user token, apply the policy, then check the store: the token version (a missing account counts as
+/// revoked) and, if the token has a `jti`, the state of that session: revoked is refused, locked is refused unless
+/// the policy allows locked sessions.
 pub async fn authenticate<A: App, P: Policy<A>>(
     keys: &impl Verify<User>,
     versions: &A::Versions,
     token: &str,
-) -> Result<Claims<A::Ext>, Error> {
+) -> Result<Session<A::Ext>, Error> {
     let claims: Claims<A::Ext> = keys.verify(token).ok_or(Error::TokenInvalid)?;
     authorize::<A, P>(&claims)?;
     if P::revocable(&claims) {
@@ -85,12 +124,16 @@ pub async fn authenticate<A: App, P: Policy<A>>(
             return Err(Error::TokenRevoked);
         }
     }
-    if let Some(jti) = &claims.jti
-        && versions.token_revoked(jti).await?
-    {
-        return Err(Error::TokenRevoked);
+    let status = match &claims.jti {
+        Some(jti) => versions.token_status(jti).await?,
+        None => TokenStatus::Active,
+    };
+    match status {
+        TokenStatus::Active => Ok(Session { claims, locked: false }),
+        TokenStatus::Locked if P::allow_locked(&claims) => Ok(Session { claims, locked: true }),
+        TokenStatus::Locked => Err(Error::SessionLocked),
+        TokenStatus::Revoked => Err(Error::TokenRevoked),
     }
-    Ok(claims)
 }
 
 /// Verify an attestation and accept it once: the `jti` is recorded in `used`. A second use is

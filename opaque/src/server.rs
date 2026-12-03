@@ -15,6 +15,7 @@ use crate::{AttemptStore, CredentialStore, DefaultCs, Identifier, Lockout, Locko
 const SESSION_TTL: Duration = Duration::from_secs(120);
 const LOGIN_FLOW: u8 = 1;
 const PASSWORD_FLOW: u8 = 2;
+const REAUTH_FLOW: u8 = 3;
 
 /// Generate fresh server setup bytes (keys and OPRF seed). Persist them as a secret and hand
 /// them to [`OpaqueServer::new`]; losing them invalidates every record.
@@ -81,19 +82,34 @@ impl<C: CredentialStore, S: SessionStore, A: AttemptStore> OpaqueServer<C, S, A>
 
         let credential = self.credentials.by_identifier(identifier).await?;
         let record = credential.as_ref().and_then(|c| ServerRegistration::<DefaultCs>::deserialize(&c.record).ok());
-        let started = ServerLogin::<DefaultCs>::start(
-            &mut OsRng,
-            &self.setup,
-            record,
-            request,
-            identifier.as_bytes(),
-            ServerLoginParameters::default(),
-        )
-        .map_err(Error::internal)?;
-
         let account = credential.map(|c| c.account).unwrap_or_default();
-        let state_token = self.park(LOGIN_FLOW, &started.state.serialize(), &account, &lock_key).await?;
-        Ok(LoginChallenge { response: wire::encode(started.message.serialize()), state_token })
+        self.challenge(LOGIN_FLOW, record, request, identifier.as_bytes(), &account, &lock_key).await
+    }
+
+    /// First message of a re-authentication: a login challenge for a session that already exists, under the
+    /// account's own stored identifier, so the person types only the password. `account` is the session's `sub`,
+    /// never client input. Finish with [`OpaqueServer::reauth_finish`]; the client side is the ordinary login.
+    pub async fn reauth_start(&self, account: &str, request: &str) -> Result<LoginChallenge, Error> {
+        let request = message("credentialRequest", request, CredentialRequest::<DefaultCs>::deserialize)?;
+        let lock_key = format!("pw:{account}");
+        self.ensure_unlocked(self.lockouts.current_password, &lock_key).await?;
+
+        let credential = self.credentials.by_account(account).await?.ok_or(Error::NoCredential)?;
+        let record = ServerRegistration::<DefaultCs>::deserialize(&credential.record).map_err(Error::internal)?;
+        self.challenge(REAUTH_FLOW, Some(record), request, credential.identifier.as_bytes(), account, &lock_key).await
+    }
+
+    /// Second message of a re-authentication: `Ok` only if the proof of the password of `account` verifies and the
+    /// state was started for that same account. The caller then refreshes the session
+    /// (`Claims::reauthenticated`) and, if it was locked, unlocks it in its own store.
+    pub async fn reauth_finish(&self, account: &str, state_token: &str, finalization: &str) -> Result<(), Error> {
+        let finalization =
+            message("credentialFinalization", finalization, CredentialFinalization::<DefaultCs>::deserialize)?;
+        if self.prove(REAUTH_FLOW, account, state_token, finalization).await? {
+            Ok(())
+        } else {
+            Err(Error::InvalidCurrentPassword)
+        }
     }
 
     /// Second login message. Returns the account id once the proof verifies.
@@ -120,28 +136,19 @@ impl<C: CredentialStore, S: SessionStore, A: AttemptStore> OpaqueServer<C, S, A>
         let credential_request =
             message("credentialRequest", credential_request, CredentialRequest::<DefaultCs>::deserialize)?;
         let lock_key = format!("pw:{account}");
-        self.ensure_unlocked(self.lockouts.password_change, &lock_key).await?;
+        self.ensure_unlocked(self.lockouts.current_password, &lock_key).await?;
 
         let credential = self.credentials.by_account(account).await?.ok_or(Error::NoCredential)?;
         let record = ServerRegistration::<DefaultCs>::deserialize(&credential.record).map_err(Error::internal)?;
         let identifier = credential.identifier.as_bytes();
-        let login = ServerLogin::<DefaultCs>::start(
-            &mut OsRng,
-            &self.setup,
-            Some(record),
-            credential_request,
-            identifier,
-            ServerLoginParameters::default(),
-        )
-        .map_err(Error::internal)?;
+        let login =
+            self.challenge(PASSWORD_FLOW, Some(record), credential_request, identifier, account, &lock_key).await?;
         let registration = ServerRegistration::<DefaultCs>::start(&self.setup, registration_request, identifier)
             .map_err(Error::internal)?;
-
-        let state_token = self.park(PASSWORD_FLOW, &login.state.serialize(), account, &lock_key).await?;
         Ok(PasswordChallenge {
-            credential_response: wire::encode(login.message.serialize()),
+            credential_response: login.response,
             registration_response: wire::encode(registration.message.serialize()),
-            state_token,
+            state_token: login.state_token,
         })
     }
 
@@ -157,17 +164,53 @@ impl<C: CredentialStore, S: SessionStore, A: AttemptStore> OpaqueServer<C, S, A>
         let upload = message("registrationUpload", upload, RegistrationUpload::<DefaultCs>::deserialize)?;
         let finalization =
             message("credentialFinalization", finalization, CredentialFinalization::<DefaultCs>::deserialize)?;
-        let (state, owner, lock_key) = self.unpark(PASSWORD_FLOW, state_token).await?;
-        if owner != account {
-            return Err(Error::LoginSessionExpired);
-        }
-        let proven = verify(&state, finalization);
-        self.settle(self.lockouts.password_change, &lock_key, proven).await?;
-        if proven {
+        if self.prove(PASSWORD_FLOW, account, state_token, finalization).await? {
             Ok(ServerRegistration::<DefaultCs>::finish(upload).serialize().to_vec())
         } else {
             Err(Error::InvalidCurrentPassword)
         }
+    }
+
+    /// Start a login of `flow` and park its state: the first message of login, re-authentication and
+    /// password change.
+    async fn challenge(
+        &self,
+        flow: u8,
+        record: Option<ServerRegistration<DefaultCs>>,
+        request: CredentialRequest<DefaultCs>,
+        identifier: &[u8],
+        account: &str,
+        lock_key: &str,
+    ) -> Result<LoginChallenge, Error> {
+        let started = ServerLogin::<DefaultCs>::start(
+            &mut OsRng,
+            &self.setup,
+            record,
+            request,
+            identifier,
+            ServerLoginParameters::default(),
+        )
+        .map_err(Error::internal)?;
+        let state_token = self.park(flow, &started.state.serialize(), account, lock_key).await?;
+        Ok(LoginChallenge { response: wire::encode(started.message.serialize()), state_token })
+    }
+
+    /// Finish a proof of the current password of an authenticated `account` (re-authentication, password change):
+    /// the state must be of `flow` and bound to `account`. Counts against the shared lockout.
+    async fn prove(
+        &self,
+        flow: u8,
+        account: &str,
+        state_token: &str,
+        finalization: CredentialFinalization<DefaultCs>,
+    ) -> Result<bool, Error> {
+        let (state, owner, lock_key) = self.unpark(flow, state_token).await?;
+        if owner != account {
+            return Err(Error::LoginSessionExpired);
+        }
+        let proven = verify(&state, finalization);
+        self.settle(self.lockouts.current_password, &lock_key, proven).await?;
+        Ok(proven)
     }
 
     async fn ensure_unlocked(&self, policy: Option<Lockout>, key: &str) -> Result<(), Error> {

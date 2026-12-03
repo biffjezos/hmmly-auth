@@ -18,7 +18,8 @@ pub use error::Error;
 pub use keys::{Keys, ServiceKeys, UserKeys, bearer};
 pub use kind::{Attested, Forwarded, Kind, Service, SharedSecret, User};
 pub use policy::{
-    Any, App, Denied, Policy, TokenVersionStore, UsedTokens, authenticate, authorize, consume_attestation,
+    Any, App, Denied, Policy, Session, TokenStatus, TokenVersionStore, UsedTokens, authenticate, authorize,
+    consume_attestation,
 };
 pub use signer::{Signer, generate_ed25519};
 pub use throttle::{Decision, Limit, Limits, Throttle, TrustedProxies};

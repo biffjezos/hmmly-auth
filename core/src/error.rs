@@ -13,6 +13,8 @@ pub enum Error {
     TokenInvalid,
     /// The token version no longer matches, or the account is gone.
     TokenRevoked,
+    /// The session is locked and the caller's policy does not allow locked sessions.
+    SessionLocked,
     /// No service token was presented.
     NoServiceToken,
     /// The service token is invalid or expired.
@@ -63,6 +65,7 @@ impl Error {
             Self::NoToken => "NO_TOKEN",
             Self::TokenInvalid => "TOKEN_INVALID",
             Self::TokenRevoked => "TOKEN_REVOKED",
+            Self::SessionLocked => "SESSION_LOCKED",
             Self::NoServiceToken => "NO_SERVICE_TOKEN",
             Self::ServiceTokenInvalid => "SERVICE_TOKEN_INVALID",
             Self::NotServiceToken => "NOT_SERVICE_TOKEN",
@@ -96,7 +99,7 @@ impl Error {
             | Self::AttestationInvalid
             | Self::AttestationUsed
             | Self::InvalidCredentials => 401,
-            Self::NotServiceToken | Self::Denied(_) | Self::InvalidCurrentPassword => 403,
+            Self::NotServiceToken | Self::SessionLocked | Self::Denied(_) | Self::InvalidCurrentPassword => 403,
             Self::Malformed(_) | Self::LoginSessionExpired => 400,
             Self::NoCredential => 404,
             Self::LockedOut | Self::RateLimited { .. } => 429,

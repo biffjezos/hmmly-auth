@@ -3,9 +3,9 @@
 What a consumer needs. Pin a tag:
 
 ```toml
-hmmly-auth-core   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.4.0" }
-hmmly-auth-opaque = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.4.0" }
-hmmly-auth-axum   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.4.0" }
+hmmly-auth-core   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.5.0" }
+hmmly-auth-opaque = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.5.0" }
+hmmly-auth-axum   = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.5.0" }
 ```
 `hmmly-auth-opaque` has features `server` (default), `conformance`. Use `default-features = false` for the client only.
 
@@ -104,10 +104,12 @@ impl Policy<Mine> for Admin {
     // fn revocable(c) -> bool { true }   // default: token version must match the store
 }
 
-let claims = authenticate::<Mine, Admin>(&user_keys, &versions, token).await?;
+let session = authenticate::<Mine, Admin>(&user_keys, &versions, token).await?;   // Session { claims, .. }; session.is_locked()
 ```
 - `TokenVersionStore::token_version(&self, account) -> Result<Option<u32>, Error>`; `None` = account gone = revoked.
-- Per-token revocation (optional): a token with a `jti` is also checked by `TokenVersionStore::token_revoked(&self, jti) -> Result<bool, Error>`, after the version check, on every path through `authenticate` (so on every axum `Auth` extractor), even when the policy is not `revocable` (guests have no version). A token without a `jti` never causes the call, so apps that do not use it pay nothing. The method has a default that FAILS CLOSED: a store that does not implement it refuses tokens that carry a `jti` (`INTERNAL`), it never waves them through. A store error refuses the token. Keep revoked ids until the token's own `exp`. Assertions carry no `jti` and are not looked up (their 30 s lifetime bounds the lag).
+- Per-session state (optional): a token with a `jti` is also checked by `TokenVersionStore::token_status(&self, jti) -> Result<TokenStatus, Error>` with `TokenStatus::{Active, Locked, Revoked}`, after the version check, on every path through `authenticate` (so on every axum `Auth` extractor), even when the policy is not `revocable` (guests have no version). One lookup answers both questions. A token without a `jti` never causes the call, so apps that do not use it pay nothing; such a token cannot be revoked per token or locked. The method has a default that FAILS CLOSED: a store that does not implement it refuses tokens that carry a `jti` (`INTERNAL`), it never waves them through. A store error refuses the token. Writing the state (logout, lock, unlock) is your own store operation, keyed by `jti`; keep revoked ids until the token's own `exp`. Assertions carry no `jti` and are not looked up (their 30 s lifetime bounds the lag).
+- Lock: `Revoked` is refused with `TOKEN_REVOKED`. `Locked` is refused with `SESSION_LOCKED` (403) unless the policy overrides `Policy::allow_locked(claims) -> bool` (default `false`, fail closed) to return true; only routes that a locked session needs (re-authenticate, log out, report its state) should. `Session::is_locked()` (and `Auth::is_locked()` in axum) says which case a handler is in. The lock is read from the store on every request, so locking takes effect at once; it is not carried in the token. Because a gateway forwards assertions only after `authenticate`, a locked session stops there, with at most the 30 s assertion lifetime of lag on services behind it.
+- `auth_time`: `Claims::auth_time: Option<u64>` is when the password was last proven. `Claims::authenticated()` sets it to `iat` (use it for the token issued at login), `claims.authenticated_within(max_age: Duration) -> bool` is the max-age check (false when it is absent or older), and `claims.reauthenticated(ttl)` returns the same session (identity, `jti`, extension) with a fresh lifetime and `auth_time` now. `auth_time` is a registered claim name (an extension field of that name is refused) and is omitted from the token when unset.
 - `Any` allows every valid token and is revocable only if the token has `tv`.
 - Order: signature and expiry, policy, then revocation. Failures are `Error` values (see codes below).
 
@@ -138,10 +140,23 @@ All messages are standard base64 strings.
 | `register_finish(upload) -> Vec<u8>` | record to store with the new account |
 | `login_start(&id, request).await -> LoginChallenge { response, state_token }` | unknown identifiers get an indistinguishable dummy |
 | `login_finish(state_token, finalization).await -> String` | the account id when the proof verifies |
+| `reauth_start(account, request).await -> LoginChallenge { response, state_token }` | login challenge for an existing session, under the account's own stored identifier (see "Re-authentication") |
+| `reauth_finish(account, state_token, finalization).await -> ()` | `Ok` only if the proof of that account's password verifies |
 | `change_password_start(account, credential_request, registration_request).await -> PasswordChallenge { credential_response, registration_response, state_token }` | |
 | `change_password_finish(account, state_token, finalization, upload).await -> Vec<u8>` | new record, only if the current password was proven |
 
-State tokens are single-use and expire after 120 seconds. Lockout: `Lockouts { login: None, password_change: Some(5 failures / 15 min) }` by default; login lockout is opt-in.
+State tokens are single-use and expire after 120 seconds. Lockout: `Lockouts { login: None, current_password: Some(5 failures / 15 min) }` by default; login lockout is opt-in. `current_password` is one counter per account shared by password change and re-authentication, so the two endpoints do not each give an attacker a separate budget of guesses.
+
+### Re-authentication, lock and unlock
+
+A session is a token with a `jti`. Re-authentication proves the password again for that session, without the person typing an email:
+
+1. Client: the ordinary `login_start(password)` and `login_finish(password, response)`, unchanged. The browser client never sees an email or identifier, so there is no separate re-authentication function, and `exportKey` comes back exactly as at login.
+2. Server, start: `server.reauth_start(&session.claims.sub, request)`. The account comes from the verified session, never from client input; the identifier is the one stored with the account's credential. An account without a credential is `NO_CREDENTIAL`.
+3. Server, finish: `server.reauth_finish(&session.claims.sub, state_token, finalization)`. A wrong proof is `INVALID_CURRENT_PASSWORD` (403, so a client does not mistake it for an invalid session); state started for another account, or by a login or password change, is `LOGIN_SESSION_EXPIRED`.
+4. On `Ok`, the application issues `session.claims.reauthenticated(ttl)` (refreshed `auth_time`, same `jti`) and, if the session was locked, writes `Active` for that `jti` in its store. That is the only unlock: nothing else in the library changes a lock, and the library never writes to your store.
+
+Run both routes under a policy whose `allow_locked` is true. Locking is your store write (`Locked` for the `jti`); it takes effect on the next request.
 
 Stores you implement (native `async fn`, no `dyn`):
 - `CredentialStore::{by_identifier(&Identifier), by_account(&str)} -> Option<Credential { account, identifier, record }>`. Rebuild identifiers with `Identifier::from_stored(bytes)` and store `identifier.as_bytes()`.
@@ -219,7 +234,8 @@ throttle.record_failure(&identifier_hex).await?;   // or record_success(..) to c
 |---|---|---|
 | `NO_TOKEN` | 401 | no bearer token |
 | `TOKEN_INVALID` | 401 | bad signature, expired, malformed |
-| `TOKEN_REVOKED` | 401 | version mismatch or account gone |
+| `TOKEN_REVOKED` | 401 | version mismatch, account gone, or the session's `jti` is revoked |
+| `SESSION_LOCKED` | 403 | the session is locked and the policy does not allow locked sessions |
 | `NO_SERVICE_TOKEN` / `SERVICE_TOKEN_INVALID` | 401 | missing / invalid service token |
 | `NOT_SERVICE_TOKEN` | 403 | valid token without role `service` |
 | `NO_ASSERTION` / `ASSERTION_INVALID` | 401 | missing / invalid, expired, wrong-audience or wrong-type assertion |

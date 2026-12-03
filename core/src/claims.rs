@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 /// Names of the registered claims. An extension type must not reuse them.
-const RESERVED: [&str; 8] = ["sub", "role", "tv", "iat", "exp", "iss", "aud", "jti"];
+const RESERVED: [&str; 9] = ["sub", "role", "tv", "iat", "exp", "iss", "aud", "jti", "auth_time"];
 
 /// The longest an [`Assertion`] may live. Longer requests are shortened to this.
 pub const MAX_ASSERTION_TTL: Duration = Duration::from_secs(30);
@@ -36,6 +36,10 @@ pub struct Claims<E> {
     /// Token id for per-token revocation (see [`new_jti`]). Tokens without one are not checked per token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jti: Option<String>,
+    /// When the password was last proven, seconds since the epoch. Set by [`Claims::authenticated`] at login and
+    /// refreshed by [`Claims::reauthenticated`]; tokens without it count as never recently authenticated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_time: Option<u64>,
     /// Application-defined claims, flattened into the same JSON object.
     #[serde(flatten)]
     pub ext: E,
@@ -45,7 +49,32 @@ impl<E> Claims<E> {
     /// New claims valid for `ttl` from now, without a token id.
     pub fn new(sub: impl Into<String>, role: impl Into<String>, tv: Option<u32>, ttl: Duration, ext: E) -> Self {
         let iat = now();
-        Self { sub: sub.into(), role: role.into(), tv, iat, exp: iat + ttl.as_secs(), jti: None, ext }
+        Self { sub: sub.into(), role: role.into(), tv, iat, exp: iat + ttl.as_secs(), jti: None, auth_time: None, ext }
+    }
+
+    /// These claims with `auth_time` set to the moment they were issued: use it for a token issued right after a
+    /// password proof (login).
+    #[must_use]
+    pub fn authenticated(mut self) -> Self {
+        self.auth_time = Some(self.iat);
+        self
+    }
+
+    /// Whether the password was proven at most `max_age` ago. A token without `auth_time` never is. A value in the
+    /// future (clock skew between replicas) counts as just now: only the signer can set it.
+    #[must_use]
+    pub fn authenticated_within(&self, max_age: Duration) -> bool {
+        self.auth_time.is_some_and(|at| now().saturating_sub(at) <= max_age.as_secs())
+    }
+}
+
+impl<E: Clone> Claims<E> {
+    /// The same session (identity, `jti`, extension) with a fresh lifetime of `ttl` and `auth_time` set to now.
+    /// Call it only after a successful re-authentication; it is how a session's `auth_time` is refreshed.
+    #[must_use]
+    pub fn reauthenticated(&self, ttl: Duration) -> Self {
+        Self { jti: self.jti.clone(), ..Self::new(self.sub.clone(), self.role.clone(), self.tv, ttl, self.ext.clone()) }
+            .authenticated()
     }
 }
 
@@ -131,7 +160,16 @@ impl<E> Assertion<E> {
     /// The same identity as ordinary claims, so one [`Policy`](crate::Policy) serves both.
     #[must_use]
     pub fn into_claims(self) -> Claims<E> {
-        Claims { sub: self.sub, role: self.role, tv: self.tv, iat: self.iat, exp: self.exp, jti: None, ext: self.ext }
+        Claims {
+            sub: self.sub,
+            role: self.role,
+            tv: self.tv,
+            iat: self.iat,
+            exp: self.exp,
+            jti: None,
+            auth_time: None,
+            ext: self.ext,
+        }
     }
 }
 

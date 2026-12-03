@@ -2,6 +2,22 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.5.0
+
+Breaking (minor, while < 1.0). Session lock, re-authentication and `auth_time`; migration notes below. The OPAQUE cipher suite, Argon2 parameters, wire format and the existing JWT claim names are unchanged, and the browser client gains no function (re-authentication uses the existing login functions).
+
+Added
+- Lock: `TokenStatus::{Active, Locked, Revoked}`, `Policy::allow_locked` (default false), `Session<E>` with `is_locked()`, `Auth::is_locked()` in axum, error `SESSION_LOCKED` (403). The lock is read from the store on every request (no extra lookup: it is the same call as per-token revocation) and a locked session is refused unless the policy allows it.
+- `auth_time` claim: `Claims::auth_time`, `Claims::authenticated()`, `Claims::reauthenticated(ttl)`, `Claims::authenticated_within(max_age)`.
+- Re-authentication of an existing session: `OpaqueServer::reauth_start(account, request)` and `reauth_finish(account, state_token, finalization)`. The account comes from the session, so only the password is typed; the client side is the ordinary login (the export key is returned as at login). See "Re-authentication, lock and unlock" in API.md.
+
+Changed (migration)
+- `TokenVersionStore::token_revoked(jti) -> bool` is replaced by `token_status(jti) -> TokenStatus` (same default that fails closed). Map your revoked ids to `Revoked` and return `Active` otherwise; add `Locked` where you lock.
+- `authenticate` returns `Session<E>` instead of `Claims<E>`: use `session.claims`. The axum `Auth` extractor is unchanged for handlers that destructure `Auth { claims, .. }`.
+- `Claims` has a new public field `auth_time: Option<u64>`: code that builds `Claims { .. }` by struct literal must add `auth_time: None`; `Claims::new` is unchanged. `auth_time` is now a registered claim name: an extension field called `auth_time` is refused when issuing.
+- `Lockouts::password_change` is renamed `current_password` and now also counts failed re-authentications (one counter per account), so password change and re-authentication share one guess budget.
+- Tests: locked sessions refused by default and allowed only by the policy (core and through the axum router), the lock never applying to tokens without a `jti`, `auth_time` semantics, re-authentication bound to the account and its own flow, same export key as login, shared lockout; each new guard was mutation-checked.
+
 ## 0.4.0
 
 Breaking (minor, while < 1.0). Two features and two hardenings; migration notes below.

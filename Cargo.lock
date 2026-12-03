@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "hmmly-auth-axum"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "hmmly-auth-core",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "hmmly-auth-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64",
  "jsonwebtoken",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "hmmly-auth-opaque"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64",
  "hex",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "hmmly-auth-wasm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "console_error_panic_hook",
  "getrandom",

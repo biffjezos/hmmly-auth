@@ -233,7 +233,7 @@ async fn login_lockout_is_opt_in_and_does_not_reveal_which_identifiers_exist() {
     assert!(server.login_start(&other, &new_client().login_start(b"password-one").unwrap()).await.is_ok());
 
     let default_policy = Lockouts::default();
-    assert!(default_policy.login.is_none() && default_policy.password_change.is_some());
+    assert!(default_policy.login.is_none() && default_policy.current_password.is_some());
 }
 
 #[tokio::test]
@@ -351,4 +351,80 @@ async fn the_export_key_is_fixed_by_the_registration_and_changes_with_a_new_one(
     let (_, other_account) = register_keeping_export_key(&server, &creds, "acct2", "input-2", b"password-one");
     assert_ne!(other_account, second);
     assert_eq!(first.len(), 64, "a 64-byte key");
+}
+
+/// A re-authentication as a browser does it: the ordinary client login, started by the server from the account.
+/// Returns the export key the client gets.
+async fn reauth(
+    server: &Server<'_>,
+    session_account: &str,
+    finish_as: &str,
+    password: &[u8],
+    tamper_proof: bool,
+) -> Result<String, Error> {
+    let mut client = new_client();
+    let challenge = server.reauth_start(session_account, &client.login_start(password).unwrap()).await?;
+    let proof = client.login_finish(password, &challenge.response).map_err(|_| Error::InvalidCurrentPassword)?;
+    let finalization = if tamper_proof { tamper(&proof.finalization) } else { proof.finalization };
+    server.reauth_finish(finish_as, &challenge.state_token, &finalization).await?;
+    Ok(proof.export_key)
+}
+
+#[tokio::test]
+async fn reauth_needs_only_the_password_and_returns_the_same_export_key_as_login() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+    let id = register(&server, &creds, "acct1", "input-1", b"the-password");
+    let (_, login_key) = login(&server, &id, b"the-password").await.unwrap();
+    // The session's account is the only input besides the password: no email, no identifier.
+    assert_eq!(reauth(&server, "acct1", "acct1", b"the-password", false).await, Ok(login_key));
+}
+
+#[tokio::test]
+async fn reauth_refuses_a_wrong_password_and_an_unknown_account() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+    register(&server, &creds, "acct1", "input-1", b"the-password");
+    assert_eq!(
+        reauth(&server, "acct1", "acct1", b"the-password", true).await,
+        Err(Error::InvalidCurrentPassword),
+        "a proof that does not verify"
+    );
+    assert_eq!(reauth(&server, "nobody", "nobody", b"the-password", false).await, Err(Error::NoCredential));
+}
+
+#[tokio::test]
+async fn reauth_state_is_bound_to_the_account_and_to_its_own_flow() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+    let id = register(&server, &creds, "acct1", "input-1", b"password-1111");
+    register(&server, &creds, "acct2", "input-2", b"password-2222");
+    // Started for acct1, finished as acct2: refused even though the proof itself is valid.
+    assert_eq!(reauth(&server, "acct1", "acct2", b"password-1111", false).await, Err(Error::LoginSessionExpired));
+    // A login state cannot be finished as a re-authentication, whoever started it.
+    let mut client = new_client();
+    let challenge = server.login_start(&id, &client.login_start(b"password-1111").unwrap()).await.unwrap();
+    let proof = client.login_finish(b"password-1111", &challenge.response).unwrap();
+    assert_eq!(
+        server.reauth_finish("acct1", &challenge.state_token, &proof.finalization).await,
+        Err(Error::LoginSessionExpired)
+    );
+}
+
+#[tokio::test]
+async fn reauth_shares_the_password_lockout_with_password_change() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+    register(&server, &creds, "acct1", "input-1", b"old-password");
+    for _ in 0..3 {
+        assert_eq!(reauth(&server, "acct1", "acct1", b"old-password", true).await, Err(Error::InvalidCurrentPassword));
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            change_password(&server, "acct1", b"old-password", b"new-password", true).await,
+            Err(Error::InvalidCurrentPassword)
+        );
+    }
+    // Five failures across both flows: one guess budget, not one per endpoint.
+    assert_eq!(reauth(&server, "acct1", "acct1", b"old-password", false).await, Err(Error::LockedOut));
 }
