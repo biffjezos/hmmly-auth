@@ -19,5 +19,5 @@ The library has no database code, no app routes and no user-facing text. Applica
 Depend on a tag, never a branch:
 
 ```toml
-hmmly-auth-core = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.5.0" }
+hmmly-auth-core = { git = "https://github.com/biffjezos/hmmly-auth", tag = "v0.6.0" }
 ```

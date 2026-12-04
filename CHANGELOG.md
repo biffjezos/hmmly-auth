@@ -2,6 +2,16 @@
 
 Semver git tags `vX.Y.Z`. While < 1.0 a breaking change bumps the minor version.
 
+## 0.6.0
+
+Breaking (minor, while < 1.0). Three hardenings of the 0.5.0 lock and re-authentication, suggested by the standards review of 0.5.0. The OPAQUE cipher suite, Argon2 parameters, wire format and JWT claim names are unchanged, and the browser client is untouched.
+
+Changed (migration)
+- The lock is no longer a policy switch. `Policy::allow_locked` is removed. `authenticate` and the axum `Auth` extractor always refuse a locked session (`SESSION_LOCKED`); `authenticate` returns `Claims<E>` again, as before 0.5.0. For the routes a locked session needs (re-authenticate, log out, report state) use the new `authenticate_session` (returns `Session<E>`, `is_locked()`) or the new axum extractor `MaybeLocked<A, P>` (`claims`, `is_locked()`). `Auth::is_locked()` is removed: an `Auth` is never locked.
+- `OpaqueServer::reauth_finish` returns a `Reauthenticated` proof instead of `()`, and `Claims::reauthenticated(proof, ttl)` now takes it, uses it up, and returns `Result<Claims, Error>` (an error for a proof of another account). Without a proof, `auth_time` cannot be refreshed by accident.
+- `Claims::authenticated_within`: an `auth_time` more than 60 s in the future is never recent (up to 60 s of clock skew still counts as just now). Before, any future value counted as just now, so a faulty issuer could grant permanent freshness.
+- Tests: the new guards are covered and were mutation-checked (the skew bound in both directions, the proof's account check, `Session::unlocked`, the `Auth` and `MaybeLocked` extractors, the account named by the proof).
+
 ## 0.5.0
 
 Breaking (minor, while < 1.0). Session lock, re-authentication and `auth_time`; migration notes below. The OPAQUE cipher suite, Argon2 parameters, wire format and the existing JWT claim names are unchanged, and the browser client gains no function (re-authentication uses the existing login functions).

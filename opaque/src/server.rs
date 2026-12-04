@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use hmmly_auth_core::Error;
+use hmmly_auth_core::{Error, Reauthenticated};
 use opaque_ke::{
     CredentialFinalization, CredentialRequest, RegistrationRequest, RegistrationUpload, ServerLogin,
     ServerLoginParameters, ServerRegistration, ServerSetup,
@@ -99,14 +99,19 @@ impl<C: CredentialStore, S: SessionStore, A: AttemptStore> OpaqueServer<C, S, A>
         self.challenge(REAUTH_FLOW, Some(record), request, credential.identifier.as_bytes(), account, &lock_key).await
     }
 
-    /// Second message of a re-authentication: `Ok` only if the proof of the password of `account` verifies and the
-    /// state was started for that same account. The caller then refreshes the session
-    /// (`Claims::reauthenticated`) and, if it was locked, unlocks it in its own store.
-    pub async fn reauth_finish(&self, account: &str, state_token: &str, finalization: &str) -> Result<(), Error> {
+    /// Second message of a re-authentication: the [`Reauthenticated`] proof only if the proof of the password of
+    /// `account` verifies and the state was started for that same account. The caller then refreshes the session
+    /// with it (`Claims::reauthenticated`) and, if the session was locked, unlocks it in its own store.
+    pub async fn reauth_finish(
+        &self,
+        account: &str,
+        state_token: &str,
+        finalization: &str,
+    ) -> Result<Reauthenticated, Error> {
         let finalization =
             message("credentialFinalization", finalization, CredentialFinalization::<DefaultCs>::deserialize)?;
         if self.prove(REAUTH_FLOW, account, state_token, finalization).await? {
-            Ok(())
+            Ok(Reauthenticated::new(account))
         } else {
             Err(Error::InvalidCurrentPassword)
         }
