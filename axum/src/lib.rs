@@ -1,5 +1,5 @@
-//! axum extractors for hmmly-auth: [`Auth`] for user tokens, [`ServiceAuth`] for service tokens and
-//! [`Asserted`] for identity assertions forwarded by a gateway.
+//! axum extractors for hmmly-auth: [`Auth`] for user tokens ([`MaybeLocked`] where a locked session must pass),
+//! [`ServiceAuth`] for service tokens and [`Asserted`] for identity assertions forwarded by a gateway.
 //!
 //! The extractors read verify-only keys from your state through [`FromRef`]: `Arc<Verifier<User>>`
 //! (and `Arc<A::Versions>` for revocation) for [`Auth`], `Arc<Verifier<Service>>` for [`ServiceAuth`],
@@ -22,8 +22,8 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use hmmly_auth_core::{
-    App, AssertionVerifier, AttemptStore, Claims, Decision, Error, Policy, Service, ServiceClaims, Throttle, User,
-    Verifier, authenticate, authorize, bearer,
+    App, AssertionVerifier, AttemptStore, Claims, Decision, Error, Policy, Service, ServiceClaims, Session, Throttle,
+    User, Verifier, authenticate_session, authorize, bearer,
 };
 use serde::Serialize;
 
@@ -62,22 +62,30 @@ fn token<'a>(parts: &'a Parts, header: &HeaderName) -> &'a str {
     parts.headers.get(header).and_then(|value| value.to_str().ok()).map_or("", bearer)
 }
 
-/// A verified user token that satisfies policy `P` of application `A`.
-/// Destructure with `Auth { claims, .. }`. A locked session is refused unless `P::allow_locked` says otherwise;
-/// [`Auth::is_locked`] tells which case a handler is in.
+/// The session behind the request's bearer token: verified, policy `P` applied, revocation and lock looked up.
+async fn session<S, A, P>(parts: &Parts, state: &S) -> Result<Session<A::Ext>, Rejection>
+where
+    A: App,
+    P: Policy<A>,
+    Arc<Verifier<User>>: FromRef<S>,
+    Arc<A::Versions>: FromRef<S>,
+{
+    let token = token(parts, &AUTHORIZATION);
+    if token.is_empty() {
+        return Err(Rejection(Error::NoToken));
+    }
+    let keys = Arc::<Verifier<User>>::from_ref(state);
+    let versions = Arc::<A::Versions>::from_ref(state);
+    authenticate_session::<A, P>(keys.as_ref(), &versions, token).await.map_err(Rejection)
+}
+
+/// A verified user token that satisfies policy `P` of application `A`. A locked session is refused with
+/// `SESSION_LOCKED`; use [`MaybeLocked`] for the routes a locked session needs.
+/// Destructure with `Auth { claims, .. }`.
 pub struct Auth<A: App, P: Policy<A>> {
     /// The verified claims.
     pub claims: Claims<A::Ext>,
-    locked: bool,
     policy: PhantomData<fn() -> P>,
-}
-
-impl<A: App, P: Policy<A>> Auth<A, P> {
-    /// Whether the session is locked. Only true under a policy that allows locked sessions.
-    #[must_use]
-    pub fn is_locked(&self) -> bool {
-        self.locked
-    }
 }
 
 impl<S, A, P> FromRequestParts<S> for Auth<A, P>
@@ -91,16 +99,42 @@ where
     type Rejection = Rejection;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Rejection> {
-        let token = token(parts, &AUTHORIZATION);
-        if token.is_empty() {
-            return Err(Rejection(Error::NoToken));
-        }
-        let keys = Arc::<Verifier<User>>::from_ref(state);
-        let versions = Arc::<A::Versions>::from_ref(state);
-        authenticate::<A, P>(keys.as_ref(), &versions, token)
-            .await
-            .map(|session| Self { locked: session.is_locked(), claims: session.claims, policy: PhantomData })
-            .map_err(Rejection)
+        let claims = session::<S, A, P>(parts, state).await?.unlocked().map_err(Rejection)?;
+        Ok(Self { claims, policy: PhantomData })
+    }
+}
+
+/// Like [`Auth`], but a locked session is let through, and [`MaybeLocked::is_locked`] says whether it is one.
+/// Only for the routes a locked session needs (re-authenticate, log out, report its state); the type makes the
+/// possibility explicit in the handler's signature. Revoked sessions are still refused.
+pub struct MaybeLocked<A: App, P: Policy<A>> {
+    /// The verified claims.
+    pub claims: Claims<A::Ext>,
+    locked: bool,
+    policy: PhantomData<fn() -> P>,
+}
+
+impl<A: App, P: Policy<A>> MaybeLocked<A, P> {
+    /// Whether the session is locked.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+}
+
+impl<S, A, P> FromRequestParts<S> for MaybeLocked<A, P>
+where
+    S: Send + Sync,
+    A: App,
+    P: Policy<A>,
+    Arc<Verifier<User>>: FromRef<S>,
+    Arc<A::Versions>: FromRef<S>,
+{
+    type Rejection = Rejection;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Rejection> {
+        let session = session::<S, A, P>(parts, state).await?;
+        Ok(Self { locked: session.is_locked(), claims: session.claims, policy: PhantomData })
     }
 }
 

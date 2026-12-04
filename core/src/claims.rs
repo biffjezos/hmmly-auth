@@ -16,6 +16,9 @@ pub const MAX_ASSERTION_TTL: Duration = Duration::from_secs(30);
 /// The longest an [`Attestation`] may live: the library's hard ceiling. A verifier can only lower it.
 pub const MAX_ATTESTATION_TTL: Duration = Duration::from_secs(30 * 60);
 
+/// How far in the future an `auth_time` may be and still count as just now: clock skew between replicas.
+const AUTH_TIME_SKEW_SECS: u64 = 60;
+
 /// The role a service token must carry.
 pub const SERVICE_ROLE: &str = "service";
 
@@ -60,21 +63,48 @@ impl<E> Claims<E> {
         self
     }
 
-    /// Whether the password was proven at most `max_age` ago. A token without `auth_time` never is. A value in the
-    /// future (clock skew between replicas) counts as just now: only the signer can set it.
+    /// Whether the password was proven at most `max_age` ago. A token without `auth_time` never is. A value up to
+    /// 60 s in the future (clock skew between replicas) counts as just now; one further ahead is never recent, so a
+    /// faulty issuer cannot grant permanent freshness.
     #[must_use]
     pub fn authenticated_within(&self, max_age: Duration) -> bool {
-        self.auth_time.is_some_and(|at| now().saturating_sub(at) <= max_age.as_secs())
+        let now = now();
+        self.auth_time
+            .is_some_and(|at| if at > now { at - now <= AUTH_TIME_SKEW_SECS } else { now - at <= max_age.as_secs() })
+    }
+}
+
+/// The fact that the password of one account was just proven again. `OpaqueServer::reauth_finish` (in
+/// `hmmly-auth-opaque`) returns it only when the proof verified, and [`Claims::reauthenticated`] consumes it, so a
+/// session's `auth_time` is refreshed once per proof and only for the account that proved it. Building one yourself
+/// defeats that guard.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a proof of re-authentication is only useful passed to Claims::reauthenticated"]
+pub struct Reauthenticated {
+    account: String,
+}
+
+impl Reauthenticated {
+    /// A proof for `account`. Call it only after the account's password was verified.
+    pub fn new(account: impl Into<String>) -> Self {
+        Self { account: account.into() }
     }
 }
 
 impl<E: Clone> Claims<E> {
     /// The same session (identity, `jti`, extension) with a fresh lifetime of `ttl` and `auth_time` set to now.
-    /// Call it only after a successful re-authentication; it is how a session's `auth_time` is refreshed.
-    #[must_use]
-    pub fn reauthenticated(&self, ttl: Duration) -> Self {
-        Self { jti: self.jti.clone(), ..Self::new(self.sub.clone(), self.role.clone(), self.tv, ttl, self.ext.clone()) }
-            .authenticated()
+    /// It needs the [`Reauthenticated`] proof of this session's own account, and uses it up. A proof for another
+    /// account is an error.
+    pub fn reauthenticated(&self, proof: Reauthenticated, ttl: Duration) -> Result<Self, Error> {
+        let Reauthenticated { account } = proof;
+        if account != self.sub {
+            return Err(Error::internal("the proof of re-authentication is for another account"));
+        }
+        Ok(Self {
+            jti: self.jti.clone(),
+            ..Self::new(self.sub.clone(), self.role.clone(), self.tv, ttl, self.ext.clone())
+        }
+        .authenticated())
     }
 }
 

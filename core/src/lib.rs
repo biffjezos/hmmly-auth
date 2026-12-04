@@ -12,14 +12,15 @@ mod verifier;
 
 pub use attempts::{AttemptStore, MemoryAttempts, lock};
 pub use claims::{
-    Assertion, Attestation, Claims, MAX_ASSERTION_TTL, MAX_ATTESTATION_TTL, SERVICE_ROLE, ServiceClaims, new_jti,
+    Assertion, Attestation, Claims, MAX_ASSERTION_TTL, MAX_ATTESTATION_TTL, Reauthenticated, SERVICE_ROLE,
+    ServiceClaims, new_jti,
 };
 pub use error::Error;
 pub use keys::{Keys, ServiceKeys, UserKeys, bearer};
 pub use kind::{Attested, Forwarded, Kind, Service, SharedSecret, User};
 pub use policy::{
-    Any, App, Denied, Policy, Session, TokenStatus, TokenVersionStore, UsedTokens, authenticate, authorize,
-    consume_attestation,
+    Any, App, Denied, Policy, Session, TokenStatus, TokenVersionStore, UsedTokens, authenticate, authenticate_session,
+    authorize, consume_attestation,
 };
 pub use signer::{Signer, generate_ed25519};
 pub use throttle::{Decision, Limit, Limits, Throttle, TrustedProxies};

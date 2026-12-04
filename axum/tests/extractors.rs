@@ -9,7 +9,7 @@ use axum::{
     http::{Request, StatusCode},
     routing::get,
 };
-use hmmly_auth_axum::{Asserted, Auth, ServiceAuth};
+use hmmly_auth_axum::{Asserted, Auth, MaybeLocked, ServiceAuth};
 use hmmly_auth_core::{
     Any, App, Assertion, AssertionSigner, AssertionVerifier, Claims, Denied, Error, Policy, Service, ServiceClaims,
     ServiceKeys, Signer, TokenStatus, TokenVersionStore, User, UserKeys, Verifier, generate_ed25519,
@@ -52,18 +52,6 @@ struct Admin;
 impl Policy<Demo> for Admin {
     fn check(c: &Claims<Ext>) -> Result<(), Denied> {
         if c.role == "admin" { Ok(()) } else { Err(Denied("ADMIN_REQUIRED")) }
-    }
-}
-
-/// A route a locked session still needs (re-authenticate, log out).
-struct AllowLocked;
-impl Policy<Demo> for AllowLocked {
-    fn check(_: &Claims<Ext>) -> Result<(), Denied> {
-        Ok(())
-    }
-
-    fn allow_locked(_: &Claims<Ext>) -> bool {
-        true
     }
 }
 
@@ -127,7 +115,7 @@ fn app(state: &State) -> Router {
         .route("/admin", get(|_: Auth<Demo, Admin>| async { "ok" }))
         .route(
             "/while-locked",
-            get(|auth: Auth<Demo, AllowLocked>| async move { format!("{} locked={}", auth.claims.sub, auth.is_locked()) }),
+            get(|auth: MaybeLocked<Demo, Any>| async move { format!("{} locked={}", auth.claims.sub, auth.is_locked()) }),
         )
         .route("/internal", get(|ServiceAuth(claims): ServiceAuth| async move { claims.sub }))
         .route("/asserted", get(|Asserted { claims, .. }: Asserted<Demo, Any>| async move { claims.sub }))
@@ -198,7 +186,7 @@ async fn a_revoked_token_id_is_refused_on_every_bearer_route() {
 }
 
 #[tokio::test]
-async fn a_locked_session_is_refused_unless_the_policy_allows_it() {
+async fn a_locked_session_is_refused_unless_the_route_asks_for_maybe_locked() {
     let state = state();
     let app = app(&state);
     let bearer =
@@ -208,7 +196,7 @@ async fn a_locked_session_is_refused_unless_the_policy_allows_it() {
     // Fail closed: the ordinary extractors refuse a locked session, whatever the route.
     assert_eq!(call(&app, "/me", bearer(LOCKED_JTI)).await, locked);
     assert_eq!(call(&app, "/admin", bearer(LOCKED_JTI)).await.0, StatusCode::FORBIDDEN);
-    // A route that opts in sees it, and can tell.
+    // A route that asks for `MaybeLocked` sees it, and can tell.
     assert_eq!(call(&app, "/while-locked", bearer(LOCKED_JTI)).await, (StatusCode::OK, "u1 locked=true".into()));
     assert_eq!(
         call(&app, "/while-locked", bearer("00000000000000000000000000000002")).await,

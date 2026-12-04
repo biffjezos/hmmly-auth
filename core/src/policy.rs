@@ -63,13 +63,6 @@ pub trait Policy<A: App> {
     fn revocable(_claims: &Claims<A::Ext>) -> bool {
         true
     }
-
-    /// Whether a locked session may pass. Defaults to false (fail closed): a locked session is refused with
-    /// `SESSION_LOCKED`. Allow it only for what a locked session needs, such as re-authenticating or logging out.
-    #[must_use]
-    fn allow_locked(_claims: &Claims<A::Ext>) -> bool {
-        false
-    }
 }
 
 /// A verified user token and the state of its session.
@@ -81,11 +74,16 @@ pub struct Session<E> {
 }
 
 impl<E> Session<E> {
-    /// Whether the session is locked. Always false unless the policy allowed locked sessions: otherwise a locked
-    /// session never gets this far.
+    /// Whether the session is locked.
     #[must_use]
     pub fn is_locked(&self) -> bool {
         self.locked
+    }
+
+    /// The claims if the session is not locked, else [`Error::SessionLocked`]: how every ordinary route treats a
+    /// locked session.
+    pub fn unlocked(self) -> Result<Claims<E>, Error> {
+        if self.locked { Err(Error::SessionLocked) } else { Ok(self.claims) }
     }
 }
 
@@ -109,9 +107,20 @@ pub fn authorize<A: App, P: Policy<A>>(claims: &Claims<A::Ext>) -> Result<(), Er
 }
 
 /// Verify a user token, apply the policy, then check the store: the token version (a missing account counts as
-/// revoked) and, if the token has a `jti`, the state of that session: revoked is refused, locked is refused unless
-/// the policy allows locked sessions.
+/// revoked) and, if the token has a `jti`, the state of that session: revoked and locked sessions are refused
+/// (`TOKEN_REVOKED`, `SESSION_LOCKED`). Use [`authenticate_session`] for a route a locked session needs.
 pub async fn authenticate<A: App, P: Policy<A>>(
+    keys: &impl Verify<User>,
+    versions: &A::Versions,
+    token: &str,
+) -> Result<Claims<A::Ext>, Error> {
+    authenticate_session::<A, P>(keys, versions, token).await?.unlocked()
+}
+
+/// Like [`authenticate`], but a locked session is returned as a [`Session`] with `is_locked()` true instead of being
+/// refused. Revoked sessions are still refused. For the routes a locked session needs: re-authenticating, logging
+/// out, reporting its state.
+pub async fn authenticate_session<A: App, P: Policy<A>>(
     keys: &impl Verify<User>,
     versions: &A::Versions,
     token: &str,
@@ -130,8 +139,7 @@ pub async fn authenticate<A: App, P: Policy<A>>(
     };
     match status {
         TokenStatus::Active => Ok(Session { claims, locked: false }),
-        TokenStatus::Locked if P::allow_locked(&claims) => Ok(Session { claims, locked: true }),
-        TokenStatus::Locked => Err(Error::SessionLocked),
+        TokenStatus::Locked => Ok(Session { claims, locked: true }),
         TokenStatus::Revoked => Err(Error::TokenRevoked),
     }
 }

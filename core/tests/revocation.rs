@@ -8,7 +8,8 @@ use std::{
 
 use base64::Engine;
 use hmmly_auth_core::{
-    Any, App, Assertion, Claims, Denied, Error, Policy, TokenStatus, TokenVersionStore, UserKeys, authenticate, new_jti,
+    Any, App, Assertion, Claims, Denied, Error, Policy, Reauthenticated, TokenStatus, TokenVersionStore, UserKeys,
+    authenticate, authenticate_session, new_jti,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -202,34 +203,26 @@ impl App for Lockable {
     type Versions = Locking;
 }
 
-struct SeesLocked;
-impl Policy<Lockable> for SeesLocked {
-    fn check(_: &Claims<Ext>) -> Result<(), Denied> {
-        Ok(())
-    }
-
-    fn allow_locked(_: &Claims<Ext>) -> bool {
-        true
-    }
-}
-
 #[tokio::test]
-async fn a_locked_session_is_refused_unless_the_policy_allows_it() {
+async fn a_locked_session_is_refused_unless_the_caller_asks_for_the_session() {
     let (locked, _) = token(Some(1), Some("c".repeat(32).as_str()));
     let (open, _) = token(Some(1), Some("d".repeat(32).as_str()));
     let (no_jti, _) = token(Some(1), None);
     assert_eq!(authenticate::<Lockable, Any>(&keys(), &Locking, &locked).await.unwrap_err(), Error::SessionLocked);
-    let session = authenticate::<Lockable, SeesLocked>(&keys(), &Locking, &locked).await.unwrap();
+    let session = authenticate_session::<Lockable, Any>(&keys(), &Locking, &locked).await.unwrap();
     assert!(session.is_locked());
-    assert!(!authenticate::<Lockable, SeesLocked>(&keys(), &Locking, &open).await.unwrap().is_locked());
+    assert!(!authenticate_session::<Lockable, Any>(&keys(), &Locking, &open).await.unwrap().is_locked());
     // A token without a jti has no session to lock: it is never locked, and costs no lookup.
-    assert!(!authenticate::<Lockable, Any>(&keys(), &Locking, &no_jti).await.unwrap().is_locked());
+    assert!(!authenticate_session::<Lockable, Any>(&keys(), &Locking, &no_jti).await.unwrap().is_locked());
 }
 
 #[tokio::test]
-async fn a_locked_session_is_still_subject_to_the_version_and_the_policy() {
+async fn a_locked_session_is_still_subject_to_the_version() {
     let (stale, _) = token(Some(0), Some("c".repeat(32).as_str()));
-    assert_eq!(authenticate::<Lockable, SeesLocked>(&keys(), &Locking, &stale).await.unwrap_err(), Error::TokenRevoked);
+    assert_eq!(
+        authenticate_session::<Lockable, Any>(&keys(), &Locking, &stale).await.unwrap_err(),
+        Error::TokenRevoked
+    );
 }
 
 #[test]
@@ -249,13 +242,34 @@ fn auth_time_is_set_only_by_authenticated_and_reauthenticated() {
 
     // A re-authentication keeps the session (jti, identity, extension) and refreshes auth_time and the lifetime.
     old.jti = Some("a".repeat(32));
-    let renewed = old.reauthenticated(Duration::from_secs(120));
+    let renewed = old.reauthenticated(Reauthenticated::new("u1"), Duration::from_secs(120)).unwrap();
     assert_eq!(
         (&renewed.sub, &renewed.role, renewed.tv, &renewed.jti, &renewed.ext),
         (&old.sub, &old.role, old.tv, &old.jti, &old.ext)
     );
     assert_eq!(renewed.auth_time, Some(renewed.iat));
     assert_eq!(renewed.exp - renewed.iat, 120);
+}
+
+#[test]
+fn a_future_auth_time_is_fresh_only_within_the_skew() {
+    let mut claims = Claims::new("u1", "user", Some(1), TTL, ext());
+    let now = claims.iat;
+    claims.auth_time = Some(now + 30);
+    assert!(claims.authenticated_within(Duration::from_secs(60)), "a little clock skew counts as just now");
+    claims.auth_time = Some(now + 600);
+    assert!(
+        !claims.authenticated_within(Duration::from_secs(86_400)),
+        "far in the future is never recent, whatever the max age"
+    );
+}
+
+#[test]
+fn a_proof_of_another_account_does_not_refresh_the_session() {
+    let claims = Claims::new("u1", "user", Some(1), TTL, ext());
+    let refused = claims.reauthenticated(Reauthenticated::new("u2"), TTL).unwrap_err();
+    assert!(matches!(refused, Error::Internal(_)), "{refused:?}");
+    assert_eq!(claims.auth_time, None, "the original is untouched");
 }
 
 #[test]

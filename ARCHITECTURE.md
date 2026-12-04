@@ -41,8 +41,8 @@ Three parts, each doing one thing:
 
 - **Attestations.** `Attestation<E>` is a proof, from one issuer to one consumer, that something was checked about a session that has no account: `sub` (opaque), `iss` (must equal the key id, enforced by signer and verifier through `Kind::bound`, like service tokens), `aud` (required), a random `jti` (128 bits as 32 lowercase hex, 32 to 64 accepted, also checked in `bound` so the generic `Verify` path cannot skip it), `iat`, `exp`. Lifetime ceiling `MAX_ATTESTATION_TTL` (30 min, `Kind::MAX_TTL_SECS`): `Attestation::new` refuses longer or zero, and `Verifier::claims` requires `iat <= now + leeway` and `0 < exp - iat <= limit` for any kind with a ceiling; `Verifier<Attested>::max_ttl` can only lower it. Single use is a separate, atomic store operation (`UsedTokens::first_use`, insert-if-absent) because a read-only deny list lets parallel requests both pass; `consume_attestation` verifies first (nothing is recorded for a bad token), then records, and a store error is an error.
 - **Per-session state: revocation and lock.** An optional `jti` on user tokens names a session; `TokenVersionStore::token_status(jti) -> TokenStatus::{Active, Locked, Revoked}` is called by `authenticate` for tokens that carry one, after the version check and whatever the policy says about `revocable`. One lookup answers both questions, so the lock adds no request over revocation. Tokens without a `jti` cost nothing and cannot be revoked or locked per token. The default method fails closed (a store that was never taught about `jti` refuses such tokens). Assertions carry no `jti` and are not looked up. The library only reads this state; logout, lock and unlock are the application's own store writes.
-- **Lock.** The lock lives in the store, not in the token, because a token already issued cannot be changed: a claim would leave a stolen unlocked token unlocked until it expires, while a store read takes effect on the next request. `Revoked` is `TOKEN_REVOKED`. `Locked` is `SESSION_LOCKED` unless `Policy::allow_locked` (default false, fail closed) says the route may see locked sessions; `Session::is_locked()` and `Auth::is_locked()` report it there. Unlocking is the application writing `Active` after `OpaqueServer::reauth_finish` succeeded; a gateway that forwards assertions applies the lock when it authenticates, and services behind it lag by at most the assertion lifetime.
-- **`auth_time`.** `Claims::authenticated()` (at login), `Claims::reauthenticated(ttl)` (after re-authentication: same session, fresh lifetime) and `Claims::authenticated_within(max_age)`. A token without it is never recently authenticated.
+- **Lock.** The lock lives in the store, not in the token, because a token already issued cannot be changed: a claim would leave a stolen unlocked token unlocked until it expires, while a store read takes effect on the next request. `Revoked` is `TOKEN_REVOKED`. `Locked` is `SESSION_LOCKED` for `authenticate` and the axum `Auth` extractor, always (fail closed, no per-policy switch to forget). Only `authenticate_session` and the axum `MaybeLocked` extractor let a locked session through, as a `Session` with `is_locked()`: the possibility is in the handler's signature, not a flag on a policy. Unlocking is the application writing `Active` after `OpaqueServer::reauth_finish` succeeded; a gateway that forwards assertions applies the lock when it authenticates, and services behind it lag by at most the assertion lifetime.
+- **`auth_time`.** `Claims::authenticated()` (at login), `Claims::reauthenticated(proof, ttl)` (after re-authentication: same session, fresh lifetime) and `Claims::authenticated_within(max_age)`. A token without it is never recently authenticated; a value more than 60 s in the future is never recent either, so a faulty issuer cannot grant permanent freshness. `reauth_finish` returns a `Reauthenticated` proof for the account that proved its password; `reauthenticated` consumes it and refuses one for another account, so the refresh cannot be done by accident without a proof. It is a guard against mistakes, not a boundary: the application holds the signing key.
 
 ## Authentication and policy
 
@@ -54,10 +54,10 @@ pub trait App: 'static {
 pub trait Policy<A: App> {
     fn check(claims: &Claims<A::Ext>) -> Result<(), Denied>;      // Denied(&'static str) = stable code
     fn revocable(claims: &Claims<A::Ext>) -> bool { true }       // fail closed by default
-    fn allow_locked(claims: &Claims<A::Ext>) -> bool { false }   // fail closed by default
 }
 pub async fn authenticate<A: App, P: Policy<A>>(keys: &UserKeys, versions: &A::Versions, token: &str)
-    -> Result<Session<A::Ext>, Error>;   // Session { claims, is_locked() }
+    -> Result<Claims<A::Ext>, Error>;    // refuses locked sessions
+pub async fn authenticate_session<A: App, P: Policy<A>>(..) -> Result<Session<A::Ext>, Error>;   // Session { claims, is_locked() }
 ```
 `authenticate` verifies signature and expiry, applies the policy, then (if `revocable`) requires the stored token version to equal `tv`. A missing account counts as revoked. The library ships `Any` (allows everything; revocable iff the token has `tv`). Applications define their own policies (admin, registered, ...) as zero-sized types.
 
@@ -94,7 +94,7 @@ register_finish(&self, upload: &str) -> Result<Vec<u8>, Error>                  
 login_start(&self, &Identifier, request: &str) -> Result<LoginChallenge, Error> // unknown identifiers get a dummy response (no enumeration)
 login_finish(&self, state_token: &str, finalization: &str) -> Result<String, Error>   // returns the account id
 reauth_start(&self, account: &str, request: &str) -> Result<LoginChallenge, Error>      // account from the session
-reauth_finish(&self, account: &str, state_token: &str, finalization: &str) -> Result<(), Error>
+reauth_finish(&self, account: &str, state_token: &str, finalization: &str) -> Result<Reauthenticated, Error>
 change_password_start(&self, account: &str, cred_request: &str, reg_request: &str) -> Result<PasswordChallenge, Error>
 change_password_finish(&self, account: &str, state_token: &str, finalization: &str, upload: &str) -> Result<Vec<u8>, Error>
 ```

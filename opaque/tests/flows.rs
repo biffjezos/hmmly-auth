@@ -366,7 +366,7 @@ async fn reauth(
     let challenge = server.reauth_start(session_account, &client.login_start(password).unwrap()).await?;
     let proof = client.login_finish(password, &challenge.response).map_err(|_| Error::InvalidCurrentPassword)?;
     let finalization = if tamper_proof { tamper(&proof.finalization) } else { proof.finalization };
-    server.reauth_finish(finish_as, &challenge.state_token, &finalization).await?;
+    let _proof = server.reauth_finish(finish_as, &challenge.state_token, &finalization).await?;
     Ok(proof.export_key)
 }
 
@@ -427,4 +427,25 @@ async fn reauth_shares_the_password_lockout_with_password_change() {
     }
     // Five failures across both flows: one guess budget, not one per endpoint.
     assert_eq!(reauth(&server, "acct1", "acct1", b"old-password", false).await, Err(Error::LockedOut));
+}
+
+#[tokio::test]
+async fn reauth_returns_a_proof_that_refreshes_only_that_accounts_session() {
+    let creds = Credentials::default();
+    let server = server(&creds, Lockouts::default());
+    register(&server, &creds, "acct1", "input-1", b"the-password");
+    let mut client = new_client();
+    let challenge = server.reauth_start("acct1", &client.login_start(b"the-password").unwrap()).await.unwrap();
+    let proof = client.login_finish(b"the-password", &challenge.response).unwrap();
+    let reauthenticated = server.reauth_finish("acct1", &challenge.state_token, &proof.finalization).await.unwrap();
+
+    let session = hmmly_auth_core::Claims::new("acct2", "user", Some(1), Duration::from_secs(60), ());
+    assert!(session.reauthenticated(reauthenticated, Duration::from_secs(60)).is_err(), "another account's session");
+    // The proof was used up by the attempt above; a new one is needed for the right account.
+    let challenge = server.reauth_start("acct1", &client.login_start(b"the-password").unwrap()).await.unwrap();
+    let proof = client.login_finish(b"the-password", &challenge.response).unwrap();
+    let reauthenticated = server.reauth_finish("acct1", &challenge.state_token, &proof.finalization).await.unwrap();
+    let own = hmmly_auth_core::Claims::new("acct1", "user", Some(1), Duration::from_secs(60), ());
+    let renewed = own.reauthenticated(reauthenticated, Duration::from_secs(60)).unwrap();
+    assert_eq!(renewed.auth_time, Some(renewed.iat));
 }
